@@ -23,63 +23,66 @@
     -webkit-user-select: none;
     user-select: none;
     -webkit-tap-highlight-color: transparent;
-    font-family: "Courier New", monospace;
   }
   canvas { display: block; }
+  /* 量瀏海和底線佔掉多少（加到主畫面時整個螢幕都是我們的） */
+  #safe { position: fixed; visibility: hidden; pointer-events: none;
+    padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px); }
 </style>
 </head>
 <body>
-<canvas id="game"></canvas>
+<canvas id="game"></canvas><div id="safe"></div>
 <script>
 'use strict';
 
 // ===== 規格常數 =====
 const COLS = 10, ROWS = 20, HIDDEN = 2;
 const TOTAL_ROWS = ROWS + HIDDEN;
-const DAS_DELAY = 150;
-const DAS_INTERVAL = 35;
 const SOFT_DROP_INTERVAL = 30;
 const LOCK_DELAY = 500;
 const LOCK_RESET_MAX = 15;
+const CLEAR_TIME = 0.3;       // 消行動畫幾秒
+// 手感：按住左右多久開始連走、多久走一格（毫秒）
+const FEELS = [{ name: '標準', das: 150, arr: 35 }, { name: '快', das: 120, arr: 18 }, { name: '很快', das: 90, arr: 8 }];
 
 const PIECES = {
-  I: { color: '#00e3e3', shapes: [
+  I: { color: '#22c7e8', shapes: [
     [[0,0,0,0],[1,1,1,1],[0,0,0,0],[0,0,0,0]],
     [[0,0,1,0],[0,0,1,0],[0,0,1,0],[0,0,1,0]],
     [[0,0,0,0],[0,0,0,0],[1,1,1,1],[0,0,0,0]],
     [[0,1,0,0],[0,1,0,0],[0,1,0,0],[0,1,0,0]],
   ]},
-  O: { color: '#e3e000', shapes: [
+  O: { color: '#f5c62c', shapes: [
     [[0,1,1,0],[0,1,1,0],[0,0,0,0],[0,0,0,0]],
     [[0,1,1,0],[0,1,1,0],[0,0,0,0],[0,0,0,0]],
     [[0,1,1,0],[0,1,1,0],[0,0,0,0],[0,0,0,0]],
     [[0,1,1,0],[0,1,1,0],[0,0,0,0],[0,0,0,0]],
   ]},
-  T: { color: '#a020e0', shapes: [
+  T: { color: '#a657f0', shapes: [
     [[0,1,0],[1,1,1],[0,0,0]],
     [[0,1,0],[0,1,1],[0,1,0]],
     [[0,0,0],[1,1,1],[0,1,0]],
     [[0,1,0],[1,1,0],[0,1,0]],
   ]},
-  S: { color: '#00d040', shapes: [
+  S: { color: '#35c463', shapes: [
     [[0,1,1],[1,1,0],[0,0,0]],
     [[0,1,0],[0,1,1],[0,0,1]],
     [[0,0,0],[0,1,1],[1,1,0]],
     [[1,0,0],[1,1,0],[0,1,0]],
   ]},
-  Z: { color: '#e02030', shapes: [
+  Z: { color: '#ee4a5f', shapes: [
     [[1,1,0],[0,1,1],[0,0,0]],
     [[0,0,1],[0,1,1],[0,1,0]],
     [[0,0,0],[1,1,0],[0,1,1]],
     [[0,1,0],[1,1,0],[1,0,0]],
   ]},
-  J: { color: '#2050e0', shapes: [
+  J: { color: '#3f6ff2', shapes: [
     [[1,0,0],[1,1,1],[0,0,0]],
     [[0,1,1],[0,1,0],[0,1,0]],
     [[0,0,0],[1,1,1],[0,0,1]],
     [[0,1,0],[0,1,0],[1,1,0]],
   ]},
-  L: { color: '#e08020', shapes: [
+  L: { color: '#f58b2d', shapes: [
     [[0,0,1],[1,1,1],[0,0,0]],
     [[0,1,0],[0,1,0],[0,1,1]],
     [[0,0,0],[1,1,1],[1,0,0]],
@@ -111,26 +114,39 @@ const KICKS_I = {
 };
 const KICKS_180 = [[0,0],[0,-1],[1,0],[-1,0],[0,1]];
 
-// ===== 模式 =====
-const MODE_LIST = ['marathon','sprint','ultra','zen'];
+// ===== 玩法 =====
+const MODE_LIST = ['marathon','sprint','ultra','zen','versus','dig'];
 const MODES = {
-  marathon: { name: 'MARATHON', desc: '經典模式・每 10 行升級', leveling: true,  timed: false },
-  sprint:   { name: 'SPRINT 40', desc: '最速清 40 行',          leveling: false, timed: false },
-  ultra:    { name: 'ULTRA 2:00', desc: '2 分鐘衝最高分',       leveling: true,  timed: true  },
-  zen:      { name: 'ZEN',       desc: '無壓力練習・不會結束',  leveling: false, timed: false },
+  marathon: { zh: '馬拉松',   name: 'MARATHON',  desc: '每 10 行升一級，越來越快', icon: 'T', leveling: true,  timed: false },
+  sprint:   { zh: '衝 40 行', name: 'SPRINT 40', desc: '比誰先清完 40 行',         icon: 'I', leveling: false, timed: false },
+  ultra:    { zh: '兩分鐘',   name: 'ULTRA',     desc: '兩分鐘衝最高分',           icon: 'Z', leveling: true,  timed: true  },
+  zen:      { zh: '禪',       name: 'ZEN',       desc: '不會結束，慢慢玩',         icon: 'S', leveling: false, timed: false },
+  versus:   { zh: '對戰',     name: 'VERSUS',    desc: '打贏方塊人，學走他的招',   icon: 'O', leveling: false, timed: false },
+  dig:      { zh: '挖寶',     name: 'DIG',       desc: '往下挖，找出 12 件寶物',   icon: 'L', leveling: false, timed: false },
 };
 
+// ===== 小工具 =====
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const rnd = n => Math.floor(Math.random() * n);
+const fmt = n => Math.round(n).toLocaleString('en-US');
+const load = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); return v && typeof v === 'object' ? v : d; } catch (e) { return d; } };
+const store = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+
 // ===== 設定與紀錄（localStorage）=====
-let settings = { music: true, sfx: true, ghost: true };
-try { Object.assign(settings, JSON.parse(localStorage.getItem('tetris2_settings') || '{}')); } catch (e) {}
-function saveSettings() { try { localStorage.setItem('tetris2_settings', JSON.stringify(settings)); } catch (e) {} }
+let settings = { music: true, sfx: true, ghost: true, feel: 0 };
+Object.assign(settings, load('tetris2_settings', {}));
+if (!FEELS[settings.feel]) settings.feel = 0;
+function saveSettings() { store('tetris2_settings', settings); }
 const best = {};
 for (const m of MODE_LIST) {
   best[m] = parseFloat(localStorage.getItem('tetris2_best_' + m) || (m === 'sprint' ? 'Infinity' : '0'));
 }
 function saveBest(m) { try { localStorage.setItem('tetris2_best_' + m, String(best[m])); } catch (e) {} }
+let vsData = load('tetris2_vs', {});       // 對戰：{ beat: { 對手: 最快秒數 }, trick: 帶哪一招 }
+if (!vsData.beat || typeof vsData.beat !== 'object') vsData.beat = {};
+let album = load('tetris2_dig_album', {}); // 挖寶：{ 寶物: 挖到幾次 }
 
-// ===== 音訊引擎 =====
+// ===== 聲音 =====
 let audioCtx = null;
 function audio() {
   const on = settings.music || settings.sfx;
@@ -157,85 +173,181 @@ function unmuteIOS() {
   }
   if (unmuteTag.paused) unmuteTag.play().catch(() => {});
 }
-function beep(freq, dur, type, vol, slide) {
-  const a = audio(); if (!a || !freq) return;
-  const osc = a.createOscillator(), g = a.createGain();
-  osc.type = type || 'square';
-  osc.frequency.setValueAtTime(freq, a.currentTime);
-  if (slide) osc.frequency.exponentialRampToValueAtTime(Math.max(40, freq + slide), a.currentTime + dur);
-  g.gain.setValueAtTime(vol || 0.05, a.currentTime);
-  g.gain.exponentialRampToValueAtTime(0.0001, a.currentTime + dur);
-  osc.connect(g); g.connect(a.destination);
-  osc.start(); osc.stop(a.currentTime + dur);
+
+// 音效和音樂各走一條線，最後一起過壓縮器，再大聲也不會爆音
+let mix = null;
+function bus() {
+  const a = audio(); if (!a || !a.createGain) return null;
+  if (!mix || mix.ctx !== a) {
+    const end = a.createDynamicsCompressor ? a.createDynamicsCompressor() : a.createGain();
+    end.connect(a.destination);
+    const line = v => { const g = a.createGain(); g.gain.value = v; g.connect(end); return g; };
+    mix = { ctx: a, sfx: line(2.4), mus: line(.55) };
+  }
+  return mix;
 }
-function sbeep(freq, dur, type, vol, slide) { if (settings.sfx) beep(freq, dur, type, vol, slide); }
+// 一個音：f 頻率、t 幾時響、dur 響多久；o = { type 音色, vol, to 滑到哪個頻率, atk 起音 }
+function note(f, t, dur, o) {
+  const a = audioCtx, os = a.createOscillator(), g = a.createGain();
+  os.type = o.type || 'square';
+  os.frequency.setValueAtTime(f, t);
+  if (o.to) os.frequency.exponentialRampToValueAtTime(Math.max(30, o.to), t + dur);
+  g.gain.setValueAtTime(.0001, t);
+  g.gain.linearRampToValueAtTime(o.vol, t + (o.atk || .005));
+  g.gain.exponentialRampToValueAtTime(.0001, t + dur);
+  os.connect(g); g.connect(o.out); os.start(t); os.stop(t + dur + .03);
+}
+let hissBuf = null;
+// 沙沙聲（落地、爆炸、鼓）：f 濾波頻率
+function hiss(t, dur, o) {
+  const a = audioCtx;
+  if (!hissBuf || hissBuf.rate !== a.sampleRate) {
+    const n = Math.floor(a.sampleRate * .6), b = a.createBuffer(1, n, a.sampleRate), d = b.getChannelData(0);
+    for (let i = 0; i < n; i++) d[i] = Math.random() * 2 - 1;
+    hissBuf = { b, rate: a.sampleRate };
+  }
+  const s = a.createBufferSource(), q = a.createBiquadFilter(), g = a.createGain();
+  s.buffer = hissBuf.b; q.type = o.type || 'lowpass'; q.frequency.setValueAtTime(o.f, t);
+  if (o.to) q.frequency.exponentialRampToValueAtTime(Math.max(40, o.to), t + dur);
+  g.gain.setValueAtTime(o.vol, t); g.gain.exponentialRampToValueAtTime(.0001, t + dur);
+  s.connect(q); q.connect(g); g.connect(o.out); s.start(t); s.stop(t + dur + .02);
+}
+function snd(f, dur, o = {}) { if (!settings.sfx) return; const b = bus(); if (b) note(f, b.ctx.currentTime + (o.at || 0), dur, { vol: .06, ...o, out: b.sfx }); }
+function fz(dur, o = {}) { if (!settings.sfx) return; const b = bus(); if (b) hiss(b.ctx.currentTime + (o.at || 0), dur, { vol: .1, f: 900, ...o, out: b.sfx }); }
+// 消行的音跟著連消往上爬（五聲音階，怎麼爬都好聽）
+const SCALE = [0, 2, 4, 7, 9, 12, 14, 16, 19, 21, 24];
+const hz = m => 440 * 2 ** ((m - 69) / 12);
+const step = (base, i) => hz(base + SCALE[Math.min(i, SCALE.length - 1)]);
 const sfx = {
-  move:     () => sbeep(420, 0.03, 'square', 0.022),
-  rotate:   () => sbeep(620, 0.05, 'square', 0.032),
-  lock:     () => sbeep(220, 0.06, 'sawtooth', 0.04, -80),
-  hold:     () => sbeep(520, 0.08, 'triangle', 0.05),
-  hardDrop: () => { sbeep(180, 0.08, 'sawtooth', 0.06, -100); sbeep(80, 0.12, 'sawtooth', 0.05); },
-  line1:    () => sbeep(880, 0.12, 'square', 0.06, 200),
-  line2:    () => { sbeep(880, 0.1, 'square', 0.06); setTimeout(() => sbeep(1100, 0.12, 'square', 0.06), 60); },
-  line3:    () => { sbeep(880, 0.1, 'square', 0.06); setTimeout(() => sbeep(1100, 0.1, 'square', 0.06), 60); setTimeout(() => sbeep(1320, 0.12, 'square', 0.06), 120); },
-  tetris:   () => { for (let i = 0; i < 5; i++) setTimeout(() => sbeep(880 + i * 220, 0.13, 'square', 0.07, 200), i * 70); },
-  tspin:    () => { sbeep(660, 0.1, 'sine', 0.07); setTimeout(() => sbeep(1320, 0.1, 'sine', 0.07), 80); setTimeout(() => sbeep(880, 0.15, 'triangle', 0.07, 400), 160); },
-  combo:    () => sbeep(1100, 0.05, 'square', 0.05, 250),
-  levelup:  () => { for (let i = 0; i < 3; i++) setTimeout(() => sbeep(660 + i * 160, 0.1, 'triangle', 0.06), i * 80); },
-  gameover: () => { for (let i = 0; i < 6; i++) setTimeout(() => sbeep(440 - i * 60, 0.2, 'sawtooth', 0.07, -80), i * 130); },
-  finish:   () => { for (let i = 0; i < 4; i++) setTimeout(() => sbeep([523,659,784,1047][i], 0.18, 'triangle', 0.08), i * 110); },
+  move:     () => snd(310, .05, { type: 'triangle', vol: .08, to: 250 }),
+  rotate:   () => { snd(520, .07, { type: 'triangle', vol: .09, to: 720 }); },
+  bump:     () => fz(.07, { f: 600, vol: .09 }),
+  lock:     () => { fz(.07, { f: 700, to: 200, vol: .12 }); snd(170, .08, { type: 'triangle', vol: .08, to: 110 }); },
+  hold:     () => { snd(440, .07, { type: 'triangle', vol: .06, to: 660 }); snd(660, .08, { type: 'triangle', vol: .05, at: .05 }); },
+  hardDrop: () => { snd(150, .16, { type: 'sine', vol: .22, to: 45 }); fz(.12, { f: 1400, to: 180, vol: .16 }); },
+  clear:    (n, combo) => {
+    const k = Math.max(0, combo);
+    for (let i = 0; i < n + 1; i++) { snd(step(64, k + i), .22, { type: 'triangle', vol: .1, at: i * .055 }); snd(step(76, k + i), .16, { type: 'sine', vol: .05, at: i * .055 }); }
+    fz(.28, { type: 'highpass', f: 2500, to: 7000, vol: .05 });
+  },
+  quad:     () => {
+    [52, 59, 64, 68, 71, 76].forEach((m, i) => snd(hz(m), .7, { type: 'triangle', vol: .09, at: i * .03 }));
+    snd(70, .5, { type: 'sine', vol: .3, to: 36 }); fz(.5, { type: 'highpass', f: 1200, to: 8000, vol: .1 });
+    for (let i = 0; i < 5; i++) snd(step(76, i), .16, { type: 'square', vol: .035, at: .12 + i * .06 });
+  },
+  tspin:    () => { [67, 74, 79, 83].forEach((m, i) => snd(hz(m), .3, { type: 'sine', vol: .09, at: i * .06 })); },
+  perfect:  () => { for (let i = 0; i < 10; i++) snd(step(64, i), .4, { type: 'triangle', vol: .08, at: i * .05 }); },
+  levelup:  () => { [60, 64, 67, 72].forEach((m, i) => snd(hz(m), .22, { type: 'square', vol: .04, at: i * .08 })); },
+  gameover: () => { for (let i = 0; i < 6; i++) snd(hz(62 - i * 3), .3, { type: 'sawtooth', vol: .06, to: hz(60 - i * 3), at: i * .14 }); fz(.8, { f: 500, to: 80, vol: .12, at: .1 }); },
+  finish:   () => { [60, 64, 67, 72, 76].forEach((m, i) => { snd(hz(m), .4, { type: 'triangle', vol: .1, at: i * .11 }); snd(hz(m - 12), .4, { type: 'sine', vol: .08, at: i * .11 }); }); },
+  tick:     () => snd(660, .12, { type: 'triangle', vol: .12 }),
+  go:       () => snd(990, .3, { type: 'triangle', vol: .12 }),
+  attack:   n => { snd(300, .2, { type: 'sawtooth', vol: .04 + n * .006, to: 900 + n * 120 }); },
+  garbage:  n => { for (let i = 0; i < Math.min(4, n); i++) { fz(.12, { f: 400, to: 120, vol: .2, at: i * .05 }); snd(80, .12, { type: 'triangle', vol: .12, at: i * .05, to: 50 }); } },
+  warn:     () => { snd(520, .1, { type: 'square', vol: .05 }); snd(390, .12, { type: 'square', vol: .05, at: .11 }); },
+  trick:    () => { [57, 63, 69, 75].forEach((m, i) => snd(hz(m), .25, { type: 'sawtooth', vol: .04, at: i * .05 })); },
+  ready:    () => { [72, 76, 79].forEach((m, i) => snd(hz(m), .16, { type: 'sine', vol: .08, at: i * .05 })); },
+  clang:    () => { snd(1300, .12, { type: 'square', vol: .04, to: 900 }); fz(.06, { type: 'highpass', f: 3000, vol: .06 }); },
+  dirt:     () => { fz(.16, { f: 900, to: 160, vol: .22 }); },
+  boom:     () => { snd(110, .5, { type: 'sine', vol: .35, to: 30 }); fz(.6, { f: 1800, to: 60, vol: .35 }); },
+  treasure: () => { [76, 79, 83, 88, 91].forEach((m, i) => snd(hz(m), .3, { type: 'sine', vol: .09, at: i * .07 })); },
 };
 
-// ===== 音樂（Korobeiniki・俄羅斯民謠，公有領域）=====
-// 旋律：[頻率, 八分音符數]，共 8 小節 64 個八分音符
-const MEL = [
-  [659.25,2],[493.88,1],[523.25,1],[587.33,2],[523.25,1],[493.88,1],
-  [440.00,2],[440.00,1],[523.25,1],[659.25,2],[587.33,1],[523.25,1],
-  [493.88,3],[523.25,1],[587.33,2],[659.25,2],
-  [523.25,2],[440.00,2],[440.00,4],
-  [0,1],[587.33,2],[698.46,1],[880.00,2],[783.99,1],[698.46,1],
-  [659.25,3],[523.25,1],[659.25,2],[587.33,1],[523.25,1],
-  [493.88,2],[493.88,1],[523.25,1],[587.33,2],[659.25,2],
-  [523.25,2],[440.00,2],[440.00,2],[0,2],
-];
-const BASS_ROOTS = [82.41, 110.00, 123.47, 110.00, 73.42, 130.81, 123.47, 82.41];
+// ===== 音樂（六首都是公有領域的老曲子，用方波重編）=====
+// 譜：音名:步數，「-」是休止；per＝一拍幾步；bar＝一小節幾步；bass＝每小節的根音；lead＝弱起幾步
+const NOTE = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+function pitch(s) { const m = /^([A-G])(#|b)?(\d)$/.exec(s); return m ? 12 * (+m[3] + 1) + NOTE[m[1]] + (m[2] === '#' ? 1 : m[2] === 'b' ? -1 : 0) : 0; }
+const tune = s => s.trim().split(/\s+/).filter(x => x !== '|').map(x => { const [n, l] = x.split(':'); return [pitch(n), +(l || 1)]; });
+const SONGS = {
+  // 柯羅貝尼基（俄羅斯民謠）
+  marathon: { bpm: 144, per: 2, bar: 8, lead: 0, wave: 'square', drum: 1, up: [0],
+    mel: tune(`E5:2 B4 C5 D5:2 C5 B4 | A4:2 A4 C5 E5:2 D5 C5 | B4:3 C5 D5:2 E5:2 | C5:2 A4:2 A4:4 |
+      - D5:2 F5 A5:2 G5 F5 | E5:3 C5 E5:2 D5 C5 | B4:2 B4 C5 D5:2 E5:2 | C5:2 A4:2 A4:2 -:2 |
+      E5:4 C5:4 | D5:4 B4:4 | C5:4 A4:4 | G#4:4 B4:4 | E5:4 C5:4 | D5:4 B4:4 | C5:2 E5:2 A5:4 | G#5:8`),
+    bass: 'E2 A2 E2 A2 D2 C2 E2 A2 A2 E2 A2 E2 A2 E2 A2 E2'.split(' ').map(pitch) },
+  // 威廉泰爾序曲（羅西尼）：賽馬那段
+  sprint: { bpm: 126, per: 4, bar: 8, lead: 2, wave: 'square', drum: 2, up: [0, 5],
+    mel: tune(`D5 D5 D5:2 D5 D5 D5:2 D5 D5 G5:2 A5:2 B5:2 | D5 D5 D5:2 D5 D5 G5:2 B5 B5 A5:2 F#5:2 D5:2 |
+      D5 D5 D5:2 D5 D5 D5:2 D5 D5 G5:2 A5:2 B5:2 | G5 B5 D6:6 C6 B5 A5:2 G5:2 G5:2`),
+    bass: 'G2 G2 G2 D2 G2 G2 D2 G2'.split(' ').map(pitch) },
+  // 康康舞曲（奧芬巴哈）
+  ultra: { bpm: 152, per: 2, bar: 4, lead: 0, wave: 'square', drum: 2, up: [0, 0, 5, 0],
+    mel: tune('C5:4 | D5 F5 E5 D5 | G5:2 G5:2 | G5 A5 E5 F5 | D5:2 D5:2 | D5 F5 E5 D5 | C5 C6 B5 A5 | G5 F5 E5 D5'),
+    bass: 'C3 G2 C3 C3 G2 G2 C3 G2'.split(' ').map(pitch) },
+  // 吉姆諾佩第一號（薩提）
+  zen: { bpm: 72, per: 1, bar: 3, lead: 0, wave: 'sine', drum: 0, soft: true, up: [0],
+    mel: tune(`-:12 | - F#5 A5 | G5 F#5 C#5 | B4 C#5 D5 | A4:3 | F#4:12 | - F#5 A5 | G5 F#5 C#5 | B4 C#5 D5 | A4:3 | C#5:3 | F#5:3 | E5:6`),
+    bass: Array.from({ length: 20 }, (_, i) => pitch(i % 2 ? 'D2' : 'G2')) },
+  // 土耳其進行曲（莫札特）
+  versus: { bpm: 122, per: 4, bar: 8, lead: 4, wave: 'square', drum: 1, up: [0],
+    mel: tune(`B4 A4 G#4 A4 | C5:2 -:2 D5 C5 B4 C5 | E5:2 -:2 F5 E5 D#5 E5 | B5 A5 G#5 A5 B5 A5 G#5 A5 | C6:4 A5:2 C6:2 |
+      B5:2 A5:2 G5:2 A5:2 | B5:2 A5:2 G5:2 A5:2 | B5:2 A5:2 G5:2 F#5:2 | E5:4
+      B4 A4 G#4 A4 | C5:2 -:2 D5 C5 B4 C5 | E5:2 -:2 F5 E5 D#5 E5 | B5 A5 G#5 A5 B5 A5 G#5 A5 | C6:4 A5:2 C6:2 |
+      B5:2 A5:2 G5:2 A5:2 | B5:2 A5:2 G5:2 A5:2 | B5:2 A5:2 G5:2 F#5:2 | E5:4
+      E5:2 F5:2 | G5:2 G5:2 A5 G5 F5 E5 | D5:4 E5:2 F5:2 | G5:2 G5:2 A5 G5 F5 E5 | D5:4 C5:2 D5:2 |
+      E5:2 E5:2 F5 E5 D5 C5 | B4:4 C5:2 D5:2 | E5:2 E5:2 F5 E5 D5 C5 | B4:4`),
+    bass: 'A2 A2 A2 A2 E2 E2 E2 E2 A2 A2 A2 A2 E2 E2 E2 E2 C3 G2 C3 G2 A2 E2 A2 E2'.split(' ').map(pitch) },
+  // 山魔王的宮殿（葛利格）：越挖越深、越來越快
+  dig: { bpm: 104, per: 2, bar: 8, lead: 0, wave: 'triangle', drum: 1, up: [0, 0],
+    mel: tune(`B3 C#4 D4 E4 F#4 D4 F#4:2 | F4 C#4 F4:2 E4 C4 E4:2 | B3 C#4 D4 E4 F#4 D4 F#4 B4 | A4 F#4 D4 F#4 A4:4 |
+      F#4 G#4 A#4 B4 C#5 A#4 C#5:2 | D5 A#4 D5:2 C#5 A#4 C#5:2 | F#4 G#4 A#4 B4 C#5 A#4 C#5:2 | D5 A#4 D5:2 C#5:4`),
+    bass: 'B2 B2 B2 B2 F#2 F#2 F#2 F#2'.split(' ').map(pitch) },
+};
+for (const s of Object.values(SONGS)) s.len = s.mel.reduce((n, [, l]) => n + l, 0);
 const music = {
-  playing: false, bpm: 150,
-  step: 0, stepTime: 0, melIdx: 0, melRemain: 0,
-  start() { this.playing = true; this.step = 0; this.stepTime = 0; this.melIdx = 0; this.melRemain = 0; },
-  stop() { this.playing = false; },
-  tick(dt) {
-    if (!this.playing || !settings.music) return;
-    const stepDur = 60 / this.bpm / 2;
-    this.stepTime += dt;
-    while (this.stepTime >= stepDur) {
-      this.stepTime -= stepDur;
-      const root = BASS_ROOTS[Math.floor(this.step / 8) % BASS_ROOTS.length];
-      beep(this.step % 2 ? root * 2 : root, stepDur * 0.9, 'square', 0.028);
-      if (this.melRemain <= 0) {
-        const note = MEL[this.melIdx];
-        if (note[0] > 0) {
-          beep(note[0], stepDur * note[1] * 0.85, 'square', 0.045);
-          beep(note[0] / 2, stepDur * note[1] * 0.85, 'triangle', 0.02);
-        }
-        this.melRemain = note[1];
-        this.melIdx = (this.melIdx + 1) % MEL.length;
+  playing: false, song: null, pos: 0, next: 0, mi: 0, left: 0, pass: 0, rate: 1,
+  start(k) { this.song = SONGS[k] || SONGS.marathon; this.pos = this.mi = this.left = this.pass = 0; this.next = 0; this.rate = 1; this.playing = true; },
+  stop() { this.playing = false; this.next = 0; },
+  resume() { if (this.song) { this.playing = true; this.next = 0; } },
+  // 每一幀往前排一小段（用聲音自己的時鐘），畫面卡頓時拍子也不會亂
+  tick() {
+    if (!this.playing || !settings.music) { this.next = 0; return; }
+    const b = bus(); if (!b) return;
+    const S = this.song, now = b.ctx.currentTime, d = 60 / (S.bpm * this.rate) / S.per;
+    if (!this.next || this.next < now - .25) this.next = now + .05;
+    while (this.next < now + .13) { this.play(this.next, d, b.mus); this.next += d; }
+  },
+  play(t, d, out) {
+    const S = this.song, up = S.up[this.pass % S.up.length], i = this.pos;
+    if (this.left <= 0) {
+      const [m, l] = S.mel[this.mi]; this.left = l; this.mi = (this.mi + 1) % S.mel.length;
+      if (m) {
+        const f = hz(m + up), len = d * l;
+        if (S.soft) { note(f, t, Math.max(len, d * 1.6), { type: 'sine', vol: .11, atk: .03, out }); note(f * 2, t, len, { type: 'sine', vol: .02, atk: .03, out }); }
+        else { note(f, t, len * .9, { type: S.wave, vol: S.wave === 'triangle' ? .12 : .045, out }); note(f / 2, t, len * .9, { type: 'triangle', vol: .045, out }); }
       }
-      this.melRemain--;
-      this.step = (this.step + 1) % 64;
     }
+    this.left--;
+    const k = (i - S.lead + S.len) % S.len, root = S.bass[Math.floor(k / S.bar) % S.bass.length] + up, in_ = k % S.bar;
+    if (S.soft) {
+      if (in_ === 0) note(hz(root), t, d * 2.8, { type: 'triangle', vol: .12, atk: .02, out });
+      if (in_ === 1) for (const x of (root % 12 === 7 ? [16, 19, 23] : [19, 23, 28])) note(hz(root + x), t, d * 1.9, { type: 'sine', vol: .04, atk: .03, out });
+    } else {
+      const half = S.per;                       // 一拍：低音落正拍、和聲落反拍
+      if (in_ % half === 0) note(hz(root + (in_ / half % 2 ? 7 : 0)), t, d * half * .8, { type: 'triangle', vol: .13, out });
+      if (S.per > 1 && in_ % half === half / 2) note(hz(root + 12), t, d * half * .35, { type: 'square', vol: .022, out });
+      if (S.drum) {
+        if (in_ % (half * 2) === 0) note(120, t, .1, { type: 'sine', vol: .2, to: 45, out });
+        if (in_ % (half * 2) === half) hiss(t, .08, { type: 'highpass', f: 1800, vol: .07, out });
+        if (S.drum > 1 && in_ % half === half / 2) hiss(t, .03, { type: 'highpass', f: 6000, vol: .04, out });
+      }
+    }
+    this.pos = (i + 1) % S.len;
+    if (!this.pos) this.pass++;
   },
 };
 
 // ===== 全域狀態 =====
 const cv = document.getElementById('game');
 const ctx = cv.getContext('2d');
+let TOUCH = ('ontouchstart' in window) || (navigator.maxTouchPoints > 0);
 let DPR = 1, CW = 0, CH = 0;
-let L = null;                  // 佈局（resize 時重算）
+let L = null;                  // 版面（resize 時重算）
+let safe = { t: 0, r: 0, b: 0, l: 0 };
 
-let state = 'menu';            // menu | playing | paused | linefade | gameover | finished
+let state = 'menu';            // menu | vsmenu | album | playing | paused | linefade | gameover | finished
 let modeKey = 'marathon';
-let menuSel = 0;
+let menuSel = 0, foeSel = 0;
 
 let board = makeBoard();
 let bag = [], nextQueue = [];
@@ -245,16 +357,23 @@ let holdKind = null, holdUsed = false;
 let score = 0, level = 1, lines = 0, combo = -1;
 let lastClearWasHard = false;
 let piecesPlaced = 0, elapsed = 0;
-let finishLabel = '';
+let finishLabel = '', newRec = false;
+let vs = null, dig = null;     // 對戰／挖寶進行中的資料
 
 let gravity = 1000, dropTime = 0;
 let lockTimer = 0, lockResets = 0;
 let softDropping = false, softDropTimer = 0;
 let lastTime = 0;
+let ready = 0;                 // 開局倒數（> 0 時還不能動）
+let buf = { rot: 0, hold: false };   // 消行動畫時先按的旋轉、保留，下一塊出來就做
 
 let lineAnim = null;           // { rows, n, t, dur }
-let particles = [], popups = [], trails = [];
+let particles = [], popups = [], trails = [], flashes = [], orbs = [];
 let shake = 0;
+const rowOff = new Float32Array(TOTAL_ROWS);              // 每一行離定位還差幾格（往下掉、往上擠的動畫）
+const spring = { x: 0, y: 0, vx: 0, vy: 0 };              // 整個盤面被震一下再彈回來
+let seen = { x: 3, y: 1 };                                // 畫面上的方塊位置（稍微滑順一點）
+let themeNow = 0, themeOld = 0, themeT = 1;
 
 const keys = {};
 let dasDir = 0, dasTimer = 0, dasMoveTimer = 0;
@@ -276,249 +395,316 @@ function fmtTime(sec) {
   return m + ':' + (s < 10 ? '0' : '') + s.toFixed(2);
 }
 
-// ===== 響應式佈局 =====
+// ===== 版面 =====
+function readSafe() {
+  const el = document.getElementById('safe');
+  if (!el || typeof getComputedStyle !== 'function') return;
+  const s = getComputedStyle(el), n = k => parseFloat(s[k]) || 0;
+  safe = { t: n('paddingTop'), r: n('paddingRight'), b: n('paddingBottom'), l: n('paddingLeft') };
+}
 function resize() {
-  DPR = window.devicePixelRatio || 1;
+  DPR = Math.min(3, window.devicePixelRatio || 1);
   CW = window.innerWidth; CH = window.innerHeight;
   cv.width = Math.round(CW * DPR); cv.height = Math.round(CH * DPR);
   cv.style.width = CW + 'px'; cv.style.height = CH + 'px';
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
-
-  const wide = CW > CH * 0.92;
-  let B, fx, fy, buttons = [];
+  readSafe();
+  layout();
+}
+function layout() {
+  const wide = CW > CH * 0.92, iw = CW - safe.l - safe.r, ih = CH - safe.t - safe.b;
+  const buttons = [], btn = (id, x, y, w, h) => buttons.push({ id, x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) });
   if (wide) {
-    B = Math.floor(Math.min(CH * 0.88 / ROWS, CW * 0.96 / 20));
-    fx = Math.round((CW - COLS * B) / 2);
-    fy = Math.round((CH - ROWS * B) / 2);
-    L = {
-      wide, B, fx, fy, buttons,
-      hold: { x: fx - 5.0 * B, y: fy, w: 4.3 * B, h: 3.2 * B },
-      next: { x: fx + COLS * B + 0.7 * B, y: fy, w: 4.3 * B, h: 13.5 * B },
-      statX: fx - 5.0 * B, statY: fy + 4.4 * B, statW: 4.3 * B,
-    };
+    // 橫式：保留＋數字｜場地｜接下來｜（對戰）對手
+    const units = vs ? 28.6 : 20.4;
+    const B = Math.max(8, Math.floor(Math.min(ih * 0.94 / ROWS, iw * 0.97 / units)));
+    const x0 = Math.round(safe.l + (iw - units * B) / 2), fx = Math.round(x0 + 5.2 * B), fy = Math.round(safe.t + (ih - ROWS * B) / 2);
+    const nx = fx + 10.7 * B;
+    L = { wide, B, fx, fy, buttons,
+      hold: { x: x0, y: fy, w: 4.5 * B, h: 3.5 * B },
+      next: { x: nx, y: fy, w: 4.5 * B, h: 13.8 * B },
+      statX: x0, statY: fy + 4.6 * B, statW: 4.5 * B,
+      foe: vs ? { x: nx + 5.4 * B, y: fy, w: 7.4 * B, h: ROWS * B, b: .72 * B, bx: nx + 5.5 * B, by: fy + 5.6 * B, cx: nx + 7.5 * B, cy: fy + 2 * B, fs: .95 * B } : null };
+    if (TOUCH) {
+      // 橫拿手機、平板：按鈕放左右兩邊，大拇指按得到
+      const side = x0 - safe.l, s = clamp(side * .42, 40, 92), gap = s * .22, lx = safe.l + Math.max(8, (side - s) / 2), rx = CW - safe.r - Math.max(8, (side - s) / 2) - s;
+      const yb = safe.t + ih - s - Math.max(12, ih * .06);
+      btn('ccw', lx, yb, s, s); btn('hold', lx, yb - s - gap, s, s);
+      btn('cw', rx, yb, s, s); btn('drop', rx, yb - s - gap, s, s);
+      btn('pause', rx, safe.t + 12, s, s * .62);
+      if (vs) btn('trick', lx, yb - 2 * (s + gap), s, s);
+    } else btn('pause', x0, fy + ROWS * B - 1.5 * B, 1.5 * B, 1.5 * B);
   } else {
-    // 直式：上方文字列(1.2B) + Hold/Next 列(2.1B) + 場地(20B) + 按鈕列(2.1B)
-    B = Math.floor(Math.min(CH / 27, CW * 0.97 / COLS));
-    fx = Math.round((CW - COLS * B) / 2);
-    fy = Math.round(3.8 * B);
-    const by = fy + ROWS * B + 0.45 * B;
-    const bw = (COLS * B - 3 * 0.4 * B) / 4, bh = 2.1 * B;
-    const ids = [['ccw','↺'],['cw','↻'],['hold','HOLD'],['pause','II']];
-    for (let i = 0; i < 4; i++) {
-      buttons.push({ id: ids[i][0], label: ids[i][1], x: fx + i * (bw + 0.4 * B), y: by, w: bw, h: bh });
+    // 直式：分數列＋保留／接下來＋場地＋按鈕列
+    const head = 3.85, foot = TOUCH ? 2.8 : .7;
+    const B = Math.max(8, Math.floor(Math.min(ih / (ROWS + head + foot), iw * 0.97 / COLS)));
+    const spare = ih - (ROWS + head + foot) * B;
+    const fx = Math.round(safe.l + (iw - COLS * B) / 2), fy = Math.round(safe.t + head * B + spare * .4), FW = COLS * B, py = fy - 2.4 * B, ph = 2.15 * B;
+    L = { wide, B, fx, fy, buttons,
+      hold: { x: fx, y: py, w: 2.3 * B, h: ph },
+      next: vs ? { x: fx + 2.45 * B, y: py, w: 3.8 * B, h: ph } : { x: fx + 2.5 * B, y: py, w: 7.5 * B, h: ph },
+      foe: vs ? { x: fx + 6.35 * B, y: fy - 3.8 * B, w: 3.65 * B, h: 3.6 * B, b: .175 * B, bx: fx + 8.2 * B, by: fy - 3.75 * B, cx: fx + 7.2 * B, cy: fy - 1.5 * B, fs: .46 * B } : null,
+      headY: fy - 2.72 * B };
+    btn('pause', vs ? fx + 6.5 * B : fx + FW - 1.4 * B, fy - head * B + .1 * B, 1.4 * B, 1.2 * B);
+    if (TOUCH) {
+      const ids = vs ? ['ccw', 'cw', 'drop', 'hold', 'trick'] : ['ccw', 'cw', 'drop', 'hold'], gap = .3 * B, w0 = Math.min(iw - 16, FW + 1.2 * B);
+      const by = fy + ROWS * B + .42 * B, bh = Math.min(2.2 * B, CH - safe.b - by - 6), bw = (w0 - gap * (ids.length - 1)) / ids.length, bx = safe.l + (iw - w0) / 2;
+      ids.forEach((id, i) => btn(id, bx + i * (bw + gap), by, bw, bh));
     }
-    L = {
-      wide, B, fx, fy, buttons,
-      hold: { x: fx, y: 1.45 * B, w: 2.6 * B, h: 2.1 * B },
-      next: { x: fx + 2.9 * B, y: 1.45 * B, w: 7.1 * B, h: 2.1 * B },
-    };
   }
 }
 window.addEventListener('resize', resize);
 if (window.visualViewport) window.visualViewport.addEventListener('resize', resize);
 resize();
 
-// ===== 星空背景 =====
-const stars = Array.from({ length: 90 }, () => ({
-  x: Math.random(), y: Math.random(),
-  z: 0.3 + Math.random() * 0.7, tw: Math.random() * 6.28,
-}));
+// ===== 特效 =====
+function spark(x, y, color, n, pow, up = 0) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * 6.283, v = pow * (.3 + Math.random() * .7), life = .4 + Math.random() * .5;
+    particles.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - up, life, max: life, color, s: 2 + Math.random() * 3.5, r: Math.random() * 6, vr: (Math.random() - .5) * 14 });
+  }
+  if (particles.length > 520) particles.splice(0, particles.length - 520);
+}
+const cellXY = (c, r) => [L.fx + (c + .5) * L.B, L.fy + (r - HIDDEN + .5) * L.B];
+function pop(text, points, color, big) { popups.push({ text, points: points || 0, life: big ? 1.8 : .95, max: big ? 1.8 : .95, color: color || '#ffe27a', big: !!big }); }
+function nudge(vx, vy) { spring.vx += vx; spring.vy += vy; }
+function setTheme(i) { if (i === themeNow) return; themeOld = themeNow; themeNow = i; themeT = 0; }
+function updateFx(dt) {
+  const f = Math.pow(.05, dt);
+  for (const p of particles) { p.x += p.vx * dt; p.y += p.vy * dt; p.vx *= f; p.vy = p.vy * f + 620 * dt; p.r += p.vr * dt; p.life -= dt; }
+  particles = particles.filter(p => p.life > 0);
+  for (const p of popups) p.life -= dt;
+  popups = popups.filter(p => p.life > 0);
+  for (const t of trails) t.life -= dt;
+  trails = trails.filter(t => t.life > 0);
+  for (const q of flashes) q.t -= dt;
+  flashes = flashes.filter(q => q.t > 0);
+  for (const o of orbs) { o.t += dt; if (o.t >= o.dur && o.done) { o.done(); o.done = null; } }
+  orbs = orbs.filter(o => o.t < o.dur);
+  if (shake > 0) shake = Math.max(0, shake - dt * 30);
+  for (let r = 0; r < TOTAL_ROWS; r++) if (rowOff[r]) { rowOff[r] *= Math.exp(-dt * 20); if (Math.abs(rowOff[r]) < .02) rowOff[r] = 0; }
+  const h = Math.min(dt, .033);
+  for (const k of ['x', 'y']) { const v = 'v' + k; spring[v] += (-spring[k] * 520 - spring[v] * 26) * h; spring[k] += spring[v] * h; }
+  if (themeT < 1) themeT = Math.min(1, themeT + dt / 1.4);
+  if (current) { const q = 1 - Math.exp(-dt * 42); seen.x += (current.x - seen.x) * q; seen.y += (current.y - seen.y) * q; if (Math.abs(current.x - seen.x) > 3 || Math.abs(current.y - seen.y) > 4) { seen.x = current.x; seen.y = current.y; } }
+}
+
+// ===== 按鈕（每一幀畫的時候登記位置，按下去查登記表）=====
+let ui = [], mx = -1, my = -1, uiDown = { id: '', t: 0 };
+function zone(id, x, y, w, h) { ui.push({ id, x, y, w, h }); return !TOUCH && mx >= x && mx <= x + w && my >= y && my <= y + h; }
+function hit(x, y) { for (let i = ui.length - 1; i >= 0; i--) { const b = ui[i]; if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) return b.id; } return ''; }
+function press(id) {
+  if (!id) return;
+  uiDown = { id, t: performance.now() };
+  const i = id.indexOf(':'), a = i < 0 ? id : id.slice(0, i), b = i < 0 ? '' : id.slice(i + 1);
+  switch (a) {
+    case 'mode': pickMode(b); break;
+    case 'foe': pickFoe(+b); break;
+    case 'learn': vsData.trick = b; store('tetris2_vs', vsData); sfx.hold(); break;
+    case 'set': toggle(b); break;
+    case 'album': state = 'album'; sfx.move(); break;
+    case 'resume': resumeGame(); break;
+    case 'again': beginGame(modeKey, vs ? vs.i : 0); break;
+    case 'nextfoe': beginGame('versus', Math.min(FOES.length - 1, vs.i + 1)); break;
+    case 'foes': goFoes(); break;
+    case 'menu': goMenu(); break;
+    case 'pause': state === 'paused' ? resumeGame() : pauseGame(); break;
+    case 'ccw': tryRotate(-1); break;
+    case 'cw': tryRotate(1); break;
+    case 'drop': hardDrop(); break;
+    case 'hold': doHold(); break;
+    case 'trick': useTrick(); break;
+  }
+}
+function toggle(k) {
+  if (k === 'feel') settings.feel = (settings.feel + 1) % FEELS.length;
+  else settings[k] = !settings[k];
+  saveSettings();
+  if ((k === 'music' || k === 'sfx') && settings[k]) unmuteIOS();
+  sfx.move();
+}
+function pickMode(m) {
+  menuSel = Math.max(0, MODE_LIST.indexOf(m));
+  if (m === 'versus') { goFoes(); return; }
+  beginGame(m);
+}
+function pickFoe(i) { if (!FOES[i]) return; foeSel = i; if (i > foeTop()) { sfx.bump(); return; } beginGame('versus', i); }
+function goFoes() { leaveGame(); foeSel = Math.min(foeTop(), FOES.length - 1); state = 'vsmenu'; sfx.hold(); }
+function goMenu() { leaveGame(); state = 'menu'; sfx.hold(); }
+function leaveGame() { if (current && state !== 'gameover' && state !== 'finished') saveScore(); current = null; vs = null; dig = null; lineAnim = null; popups = []; music.stop(); layout(); }
+function pauseGame() { if ((state === 'playing' || state === 'linefade')) { pauseFrom = state; state = 'paused'; music.stop(); softDropping = false; dasDir = 0; keys.left = keys.right = keys.down = false; } }
+let pauseFrom = 'playing';
+function resumeGame() { if (state === 'paused') { state = pauseFrom; music.resume(); } }
 
 // ===== 鍵盤 =====
+// 用鍵位（e.code）判斷，開著中文輸入法也能玩
+const KEYMAP = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down', Space: 'space', Enter: 'enter', NumpadEnter: 'enter', Escape: 'esc',
+  KeyX: 'cw', KeyZ: 'ccw', KeyA: '180', ShiftLeft: 'hold', ShiftRight: 'hold', KeyC: 'hold', KeyF: 'trick', KeyP: 'p', KeyR: 'r', KeyM: 'm', KeyS: 's', KeyG: 'g' };
 window.addEventListener('keydown', e => {
-  const k = e.key;
-  if (k === 'm' || k === 'M') { settings.music = !settings.music; saveSettings(); if (settings.music) unmuteIOS(); return; }
-  if (k === 's' || k === 'S') { settings.sfx = !settings.sfx; saveSettings(); if (settings.sfx) unmuteIOS(); return; }
-  if (k === 'g' || k === 'G') { settings.ghost = !settings.ghost; saveSettings(); return; }
-
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const k = KEYMAP[e.code] || KEYMAP[e.key] || '';
+  if (!k) return;
+  if (['left', 'right', 'up', 'down', 'space', 'enter'].includes(k)) e.preventDefault();
+  if (e.repeat) return;
+  audio();
+  if (k === 'm') return toggle('music');
+  if (k === 's') return toggle('sfx');
+  if (k === 'g') return toggle('ghost');
   if (state === 'menu') {
-    if (k === 'ArrowUp')   { menuSel = (menuSel + MODE_LIST.length - 1) % MODE_LIST.length; sfx.move(); e.preventDefault(); }
-    if (k === 'ArrowDown') { menuSel = (menuSel + 1) % MODE_LIST.length; sfx.move(); e.preventDefault(); }
-    if (k === 'Enter' || k === ' ') { audio(); startGame(MODE_LIST[menuSel]); e.preventDefault(); }
+    const n = MODE_LIST.length, cols = menuCols;
+    if (k === 'up') { menuSel = (menuSel + n - cols) % n; sfx.move(); }
+    if (k === 'down') { menuSel = (menuSel + cols) % n; sfx.move(); }
+    if (k === 'left') { menuSel = (menuSel + n - 1) % n; sfx.move(); }
+    if (k === 'right') { menuSel = (menuSel + 1) % n; sfx.move(); }
+    if (k === 'enter' || k === 'space') pickMode(MODE_LIST[menuSel]);
     return;
   }
+  if (state === 'vsmenu') {
+    const n = FOES.length, cols = menuCols;
+    if (k === 'left') foeSel = (foeSel + n - 1) % n;
+    if (k === 'right') foeSel = (foeSel + 1) % n;
+    if (k === 'up') foeSel = (foeSel + n - cols) % n;
+    if (k === 'down') foeSel = (foeSel + cols) % n;
+    if (k === 'enter' || k === 'space') pickFoe(foeSel); else if (k === 'esc') goMenu(); else sfx.move();
+    return;
+  }
+  if (state === 'album') { if (k === 'esc' || k === 'enter') goMenu(); return; }
   if (state === 'gameover' || state === 'finished') {
-    if (k === 'Enter') { startGame(modeKey); e.preventDefault(); }
-    if (k === 'Escape') { state = 'menu'; music.stop(); }
-    return;
-  }
-  if (k === 'p' || k === 'P' || (k === 'Escape' && state !== 'paused')) {
-    if (state === 'playing') { state = 'paused'; music.stop(); }
-    else if (state === 'paused') { state = 'playing'; music.start(); }
+    if (performance.now() - overAt < 700) return;
+    if (k === 'enter' || k === 'r') press(vs && state === 'finished' && vs.i + 1 < FOES.length && k === 'enter' ? 'nextfoe' : 'again');
+    if (k === 'esc') modeKey === 'versus' ? goFoes() : goMenu();
     return;
   }
   if (state === 'paused') {
-    if (k === 'Escape') { state = 'menu'; }
+    if (k === 'p' || k === 'enter' || k === 'space') resumeGame();
+    if (k === 'esc') goMenu();
+    if (k === 'r') press('again');
     return;
   }
-  if (k === 'r' || k === 'R') { startGame(modeKey); return; }
-  if (state !== 'playing') return;
-  if (e.repeat) { if (k.startsWith('Arrow') || k === ' ') e.preventDefault(); return; }
-  if (k === 'ArrowLeft')  { keys.left = true;  dasDir = -1; dasTimer = 0; dasMoveTimer = 0; tryMove(-1, 0); e.preventDefault(); }
-  if (k === 'ArrowRight') { keys.right = true; dasDir = 1;  dasTimer = 0; dasMoveTimer = 0; tryMove(1, 0); e.preventDefault(); }
-  if (k === 'ArrowDown')  { keys.down = true; softDropping = true; softDropTimer = 0; e.preventDefault(); }
-  if (k === 'ArrowUp' || k === 'x' || k === 'X') { tryRotate(1); e.preventDefault(); }
-  if (k === 'z' || k === 'Z') { tryRotate(-1); e.preventDefault(); }
-  if (k === 'a' || k === 'A') { tryRotate(2); e.preventDefault(); }
-  if (k === ' ') { hardDrop(); e.preventDefault(); }
-  if (k === 'Shift' || k === 'c' || k === 'C') { doHold(); e.preventDefault(); }
+  if (k === 'p' || k === 'esc') { pauseGame(); return; }
+  if (k === 'r') { press('again'); return; }
+  if (k === 'left')  { keys.left = true;  dasDir = -1; dasTimer = 0; dasMoveTimer = 0; if (!tryMove(-1, 0)) bump(-1); }
+  if (k === 'right') { keys.right = true; dasDir = 1;  dasTimer = 0; dasMoveTimer = 0; if (!tryMove(1, 0)) bump(1); }
+  if (k === 'down')  { keys.down = true; softDropping = true; softDropTimer = SOFT_DROP_INTERVAL; }
+  if (k === 'up' || k === 'cw') tryRotate(1);
+  if (k === 'ccw') tryRotate(-1);
+  if (k === '180') tryRotate(2);
+  if (k === 'space') hardDrop();
+  if (k === 'hold') doHold();
+  if (k === 'trick') useTrick();
 });
 window.addEventListener('keyup', e => {
-  if (e.key === 'ArrowLeft')  { keys.left = false;  if (dasDir === -1) dasDir = keys.right ? 1 : 0; }
-  if (e.key === 'ArrowRight') { keys.right = false; if (dasDir === 1)  dasDir = keys.left ? -1 : 0; }
-  if (e.key === 'ArrowDown')  { keys.down = false; softDropping = false; }
+  const k = KEYMAP[e.code] || KEYMAP[e.key] || '';
+  if (k === 'left')  { keys.left = false;  if (dasDir === -1) dasDir = keys.right ? 1 : 0; }
+  if (k === 'right') { keys.right = false; if (dasDir === 1)  dasDir = keys.left ? -1 : 0; }
+  if (k === 'down')  { keys.down = false; softDropping = false; }
 });
+// 切到別的視窗、按了島上的按鈕：自動暫停
+window.addEventListener('blur', () => pauseGame());
+if (document.addEventListener) document.addEventListener('visibilitychange', () => { if (document.hidden) pauseGame(); });
+function bump(d) { if (state !== 'playing' || !current) return; nudge(d * 60, 0); }
 
 // ===== 觸控 =====
-// 手勢：左右滑＝移動、下滑＝軟降、快速下甩＝硬降、上滑＝Hold、點按＝旋轉（左1/3逆轉，其餘順轉）
-let gesture = null;  // { id, sx, sy, lx, ly, t0, mode, accX, accY, consumed }
-let menuRects = [];  // 由 render 寫入，touch 用來命中選單項
-
-function buttonAt(x, y) {
-  for (const b of L.buttons) {
-    if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) return b;
-  }
-  return null;
+// 左右滑＝移動、往下拖＝加速、往下甩＝直接到底、往上滑＝保留、點一下＝旋轉（左邊三分之一逆轉，其餘順轉）
+let gest = null;
+function gestStart(t) {
+  const now = performance.now();
+  gest = { id: t.identifier, sx: t.clientX, sy: t.clientY, lx: t.clientX, ly: t.clientY, t0: now, mode: '', ax: 0, ay: 0, tr: [[now, t.clientX, t.clientY]] };
 }
-function pressButton(id) {
-  if (id === 'pause') {
-    if (state === 'playing') { state = 'paused'; music.stop(); }
-    else if (state === 'paused') { state = 'playing'; music.start(); }
-    return;
+function gestMove(t) {
+  const g = gest, now = performance.now(), x = t.clientX, y = t.clientY, cell = L.B * .85;
+  const dx = x - g.lx, dy = y - g.ly; g.lx = x; g.ly = y;
+  g.tr.push([now, x, y]); while (g.tr.length > 2 && now - g.tr[0][0] > 90) g.tr.shift();
+  if (!g.mode) {
+    const tx = x - g.sx, ty = y - g.sy;
+    if (Math.max(Math.abs(tx), Math.abs(ty)) <= 10) return;
+    g.mode = Math.abs(tx) > Math.abs(ty) ? 'h' : 'v'; g.ax = tx; g.ay = ty;
+  } else { g.ax += dx; g.ay += dy; }
+  if (state !== 'playing') return;            // 消行動畫中：先記著，下一塊出來再走
+  if (g.mode === 'h') {
+    while (g.ax >= cell)  { g.ax -= cell; g.ay = 0; if (!tryMove(1, 0)) { g.ax = 0; break; } }
+    while (g.ax <= -cell) { g.ax += cell; g.ay = 0; if (!tryMove(-1, 0)) { g.ax = 0; break; } }
+    if (Math.abs(g.ay) > cell * 1.3) { g.mode = 'v'; g.ax = 0; g.ay = 0; }   // 手指改往下：不用抬起來就能換
+  } else {
+    while (g.ay >= cell * .8) { g.ay -= cell * .8; g.ax = 0; if (tryMove(0, 1)) score += 1; }
+    if (Math.abs(g.ax) > cell * 1.3) { g.mode = 'h'; g.ay = 0; }
   }
-  if (state !== 'playing') return;
-  if (id === 'ccw') tryRotate(-1);
-  if (id === 'cw') tryRotate(1);
-  if (id === 'hold') doHold();
 }
-
+function gestEnd(t) {
+  const g = gest, now = performance.now(), tx = t.clientX - g.sx, ty = t.clientY - g.sy;
+  const [t1, , y1] = g.tr[0], vy = (t.clientY - y1) / Math.max(16, now - t1), dy = t.clientY - y1;
+  if (!g.mode) { if (now - g.t0 < 320) tryRotate(t.clientX < CW / 3 ? -1 : 1); }
+  else if ((vy > .8 && dy > L.B * .8) || (g.mode === 'v' && now - g.t0 < 300 && ty > L.B * 1.4)) hardDrop();   // 往下甩（放手那一下夠快，或整個動作很短）
+  else if (g.mode === 'v' && ty < -L.B * 1.1 && Math.abs(ty) > Math.abs(tx)) doHold();                          // 往上滑
+}
+const inGame = () => state === 'playing' || state === 'linefade';
 cv.addEventListener('touchstart', e => {
   e.preventDefault();
   audio();
   for (const t of e.changedTouches) {
-    const x = t.clientX, y = t.clientY;
-    if (state === 'menu') {
-      for (const r of menuRects) {
-        if (x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) {
-          if (r.idx === menuSel || r.start) { startGame(MODE_LIST[menuSel]); }
-          else { menuSel = r.idx; sfx.move(); }
-          return;
-        }
-      }
-      return;
-    }
-    if (state === 'gameover' || state === 'finished') {
-      if (performance.now() - overAt < 600) return;   // 防剛結束時誤觸
-      // 下緣 1/5 點擊回選單，其餘重玩
-      if (y > CH * 0.8) { state = 'menu'; music.stop(); } else { startGame(modeKey); }
-      return;
-    }
-    if (state === 'paused') {
-      const b = buttonAt(x, y);
-      if (b && b.id === 'pause') { pressButton('pause'); return; }
-      state = 'playing'; music.start();
-      return;
-    }
-    if (state !== 'playing') continue;
-    const b = buttonAt(x, y);
-    if (b) { pressButton(b.id); continue; }
-    if (!gesture) {
-      gesture = { id: t.identifier, sx: x, sy: y, lx: x, ly: y, t0: performance.now(), mode: null, accX: 0, accY: 0 };
-    }
+    const id = hit(t.clientX, t.clientY);
+    if (id) { press(id); continue; }
+    if (inGame() && !gest) gestStart(t);
   }
 }, { passive: false });
-
 cv.addEventListener('touchmove', e => {
   e.preventDefault();
-  if (!gesture || state !== 'playing') return;
-  for (const t of e.changedTouches) {
-    if (t.identifier !== gesture.id) continue;
-    const x = t.clientX, y = t.clientY;
-    const dx = x - gesture.lx, dy = y - gesture.ly;
-    gesture.lx = x; gesture.ly = y;
-    if (!gesture.mode) {
-      const tx = x - gesture.sx, ty = y - gesture.sy;
-      if (Math.abs(tx) > 12 || Math.abs(ty) > 12) {
-        gesture.mode = Math.abs(tx) > Math.abs(ty) ? 'h' : 'v';
-      }
-    }
-    const cell = L.B * 0.85;
-    if (gesture.mode === 'h') {
-      gesture.accX += dx;
-      while (gesture.accX >= cell)  { tryMove(1, 0);  gesture.accX -= cell; }
-      while (gesture.accX <= -cell) { tryMove(-1, 0); gesture.accX += cell; }
-    } else if (gesture.mode === 'v') {
-      gesture.accY += dy;
-      while (gesture.accY >= cell * 0.8) {
-        if (tryMove(0, 1)) score += 1;
-        gesture.accY -= cell * 0.8;
-      }
-      if (gesture.accY < 0) gesture.accY = 0;
-    }
-  }
+  if (!gest || !inGame()) return;
+  for (const t of e.changedTouches) if (t.identifier === gest.id) gestMove(t);
 }, { passive: false });
-
 cv.addEventListener('touchend', e => {
   e.preventDefault();
-  if (!gesture) return;
-  for (const t of e.changedTouches) {
-    if (t.identifier !== gesture.id) continue;
-    const dt = performance.now() - gesture.t0;
-    const totalY = t.clientY - gesture.sy;
-    if (state === 'playing') {
-      if (!gesture.mode && dt < 280) {
-        // 點按旋轉
-        if (t.clientX < CW / 3) tryRotate(-1); else tryRotate(1);
-      } else if (gesture.mode === 'v') {
-        if (totalY > L.B * 1.4 && dt < 260) hardDrop();          // 快速下甩
-        else if (totalY < -L.B * 1.1) doHold();                  // 上滑 Hold
-      }
-    }
-    gesture = null;
-  }
+  for (const t of e.changedTouches) if (gest && t.identifier === gest.id) { if (inGame()) gestEnd(t); gest = null; }
 }, { passive: false });
-cv.addEventListener('touchcancel', () => { gesture = null; }, { passive: false });
-
-// 桌機滑鼠點選單
-cv.addEventListener('mousedown', e => {
-  if (state !== 'menu') return;
-  audio();
-  const x = e.clientX, y = e.clientY;
-  for (const r of menuRects) {
-    if (x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) {
-      if (r.idx === menuSel || r.start) startGame(MODE_LIST[menuSel]);
-      else { menuSel = r.idx; sfx.move(); }
-      return;
-    }
-  }
-});
+cv.addEventListener('touchcancel', () => { gest = null; }, { passive: false });
+// 滑鼠：按按鈕
+cv.addEventListener('mousedown', e => { audio(); mx = e.clientX; my = e.clientY; press(hit(mx, my)); });
+cv.addEventListener('mousemove', e => { mx = e.clientX; my = e.clientY; cv.style.cursor = hit(mx, my) ? 'pointer' : 'default'; });
+cv.addEventListener('mouseleave', () => { mx = my = -1; });
 
 // ===== 遊戲流程 =====
 let overAt = 0;
 
-function startGame(mk) {
+function beginGame(mk, i) {             // 從選單開局：先倒數（startGame 是馬上開始）
+  startGame(mk, i);
+  ready = mk === 'versus' ? 2.5 : mk === 'zen' ? 0 : 1.5;
+  sfx.tick();
+}
+function startGame(mk, i) {
   modeKey = mk;
-  const mode = MODES[mk];
   state = 'playing';
+  ready = 0; newRec = false;
   board = makeBoard();
   bag = []; nextQueue = [];
   refillBag(); refillBag();
-  for (let i = 0; i < 5; i++) nextQueue.push(bag.shift());
+  for (let k = 0; k < 5; k++) nextQueue.push(bag.shift());
   current = null;
   holdKind = null; holdUsed = false;
   score = 0; level = 1; lines = 0; combo = -1;
   lastClearWasHard = false;
   piecesPlaced = 0; elapsed = 0; finishLabel = '';
-  particles = []; popups = []; trails = []; shake = 0;
-  lineAnim = null; dropTime = 0;
-  gravity = mode.leveling ? guidelineGravity(1) : (mk === 'zen' ? 1200 : 1000);
+  particles = []; popups = []; trails = []; flashes = []; orbs = []; shake = 0; rowOff.fill(0);
+  lineAnim = null; dropTime = 0; buf = { rot: 0, hold: false }; gest = null;
+  vs = null; dig = null;
+  if (mk === 'versus') vsStart(i || 0);
+  if (mk === 'dig') digStart();
+  gravity = fallEvery();
+  setTheme(themeFor());
+  layout();
   spawnPiece();
-  music.start();
+  music.start(mk);
 }
 
 function guidelineGravity(lv) {
   const l = Math.min(20, lv);
   return Math.pow(0.8 - (l - 1) * 0.007, l - 1) * 1000;
+}
+// 現在一格要掉幾毫秒
+function fallEvery() {
+  if (MODES[modeKey].leveling) return guidelineGravity(level);
+  if (vs) return Math.min(vs.fx.press > 0 ? 130 : 1e9, Math.max(220, 900 - Math.max(0, elapsed - 45) * 4));
+  if (dig) return Math.max(170, 900 - dig.depth * 7);
+  return modeKey === 'zen' ? 1200 : 1000;
 }
 
 function refillBag() {
@@ -541,15 +727,16 @@ function spawnPiece(forcedKind) {
   // 出生於 y=1（底列剛好在可見區頂端）；被擋住時退回 y=0
   current = { kind, rot: 0, x: 3, y: 1, cells: PIECES[kind].shapes[0] };
   if (collides(current.x, 1, current.cells) && !collides(current.x, 0, current.cells)) current.y = 0;
+  seen.x = current.x; seen.y = current.y - .5;
   if (collides(current.x, current.y, current.cells)) {
     if (modeKey === 'zen') {
-      // Zen：不結束，清空盤面繼續
+      // 禪：不結束，清空盤面繼續
       board = makeBoard();
       shake = 10;
-      popups.push({ text: 'BOARD RESET', points: 0, life: 1.5 });
-      sfx.gameover();
+      pop('重新來過', 0, '#9fd8ff', true);
+      sfx.perfect();
     } else {
-      endGame('gameover');
+      vs ? vsOver(false) : endGame('gameover');
       return;
     }
   }
@@ -557,37 +744,47 @@ function spawnPiece(forcedKind) {
   lockTimer = 0; lockResets = 0;
   holdUsed = false;
   lastActionWasRotation = false;
+  // 消行動畫時先按好的保留、旋轉，現在做
+  const b = buf; buf = { rot: 0, hold: false };
+  if (b.hold) doHold();
+  if (b.rot) tryRotate(b.rot);
 }
 
+// 記錄這一局的成績，破紀錄回傳 true
+function saveScore(kind) {
+  if (modeKey === 'versus') return !!(vs && vs.rec);
+  if (modeKey === 'sprint') {
+    if (kind === 'finished' && elapsed < best.sprint) { best.sprint = elapsed; saveBest('sprint'); return true; }
+    return false;
+  }
+  const v = dig ? dig.depth : score;
+  if (v > best[modeKey]) { best[modeKey] = v; saveBest(modeKey); return true; }
+  return false;
+}
 function endGame(kind, label) {
   state = kind;                 // 'gameover' | 'finished'
   finishLabel = label || '';
   overAt = performance.now();
   music.stop();
-  if (kind === 'gameover') sfx.gameover(); else sfx.finish();
-  // 紀錄
-  if (modeKey === 'sprint') {
-    if (kind === 'finished' && elapsed < best.sprint) { best.sprint = elapsed; saveBest('sprint'); }
-  } else if (score > best[modeKey]) {
-    best[modeKey] = score; saveBest(modeKey);
-  }
+  if (kind === 'gameover') { sfx.gameover(); shake = 10; } else sfx.finish();
+  newRec = saveScore(kind);
 }
 
-function collides(x, y, cells) {
+function fits(bd, cells, x, y) {
   for (let r = 0; r < cells.length; r++) {
     for (let c = 0; c < cells[r].length; c++) {
       if (!cells[r][c]) continue;
       const bx = x + c, by = y + r;
-      if (bx < 0 || bx >= COLS || by >= TOTAL_ROWS) return true;
-      if (by < 0) continue;
-      if (board[by][bx]) return true;
+      if (bx < 0 || bx >= COLS || by >= TOTAL_ROWS) return false;
+      if (by >= 0 && bd[by][bx]) return false;
     }
   }
-  return false;
+  return true;
 }
+function collides(x, y, cells) { return !fits(board, cells, x, y); }
 
 function tryMove(dx, dy) {
-  if (!current || state !== 'playing') return false;
+  if (!current || state !== 'playing' || ready > 0) return false;
   if (!collides(current.x + dx, current.y + dy, current.cells)) {
     current.x += dx; current.y += dy;
     if (dx !== 0) sfx.move();
@@ -600,7 +797,9 @@ function tryMove(dx, dy) {
 
 function tryRotate(dir) {
   // dir: 1 順時針, -1 逆時針, 2 = 180°
-  if (!current || state !== 'playing') return false;
+  if (state === 'linefade') { buf.rot = dir; return false; }
+  if (!current || state !== 'playing' || ready > 0) return false;
+  if (vs && vs.fx.freeze > 0) { sfx.clang(); nudge(40, 0); return false; }
   const fromRot = current.rot;
   const toRot = (fromRot + (dir === 2 ? 2 : (dir > 0 ? 1 : 3))) % 4;
   const newCells = PIECES[current.kind].shapes[toRot];
@@ -633,7 +832,7 @@ function getGhostY() {
 }
 
 function hardDrop() {
-  if (!current || state !== 'playing') return;
+  if (!current || state !== 'playing' || ready > 0) return;
   const startY = current.y;
   const ghostY = getGhostY();
   const drop = ghostY - startY;
@@ -642,18 +841,24 @@ function hardDrop() {
     for (let c = 0; c < current.cells[0].length; c++) {
       let has = false;
       for (let r = 0; r < current.cells.length; r++) if (current.cells[r][c]) has = true;
-      if (has) trails.push({ col: current.x + c, yFrom: startY, yTo: ghostY, life: 0.18, kind: current.kind });
+      if (has) trails.push({ col: current.x + c, yFrom: startY, yTo: ghostY, life: 0.22, kind: current.kind });
     }
   }
   current.y = ghostY;
   score += drop * 2;
   sfx.hardDrop();
-  shake = Math.min(8, 2 + drop * 0.2);
+  nudge(0, 110 + drop * 9);
+  for (let c = 0; c < current.cells[0].length; c++) {
+    let low = -1;
+    for (let r = 0; r < current.cells.length; r++) if (current.cells[r][c]) low = r;
+    if (low >= 0) { const [x, y] = cellXY(current.x + c, current.y + low); spark(x, y + L.B / 2, '#dfe8ff', 2, 70 + drop * 4, 30); }
+  }
   lockPiece();
 }
 
 function doHold() {
-  if (!current || holdUsed || state !== 'playing') return;
+  if (state === 'linefade') { buf.hold = true; return; }
+  if (!current || holdUsed || state !== 'playing' || ready > 0) return;
   const tmp = holdKind;
   holdKind = current.kind;
   sfx.hold();
@@ -667,11 +872,12 @@ function lockPiece() {
     for (let cc = 0; cc < c.cells[r].length; cc++) {
       if (!c.cells[r][cc]) continue;
       const bx = c.x + cc, by = c.y + r;
-      if (by >= 0 && by < TOTAL_ROWS && bx >= 0 && bx < COLS) board[by][bx] = c.kind;
+      if (by >= 0 && by < TOTAL_ROWS && bx >= 0 && bx < COLS) { board[by][bx] = c.kind; flashes.push({ c: bx, r: by, t: .16 }); }
     }
   }
   piecesPlaced++;
   sfx.lock();
+  if (vs && vs.fx.freeze > 0) vs.fx.freeze--;
   let tspinKind = 'none';
   if (c.kind === 'T' && lastActionWasRotation) tspinKind = detectTspin(c);
   const fullRows = [];
@@ -681,15 +887,23 @@ function lockPiece() {
   if (fullRows.length > 0 || tspinKind !== 'none') {
     handleClear(fullRows, tspinKind);
     if (fullRows.length > 0) {
-      lineAnim = { rows: fullRows, n: fullRows.length, t: 0, dur: 0.32 };
+      flashes = [];
+      lineAnim = { rows: fullRows, crack: [], n: fullRows.length, t: 0, dur: CLEAR_TIME };
+      if (dig) digClear(fullRows);
       state = 'linefade';
     } else {
-      spawnPiece();
+      nextTurn();
     }
   } else {
     combo = -1;
-    spawnPiece();
+    nextTurn();
   }
+}
+// 沒消行：地面往上擠、收垃圾，再出下一塊
+function nextTurn() {
+  if (dig) digTurn();
+  if (vs && vsTake()) { vsOver(false); return; }
+  spawnPiece();
 }
 
 function detectTspin(c) {
@@ -715,130 +929,138 @@ function detectTspin(c) {
 
 function handleClear(fullRows, tspinKind) {
   const n = fullRows.length;
-  let label = '', points = 0;
+  let label = '', points = 0, color = '#ffe27a';
   const isHard = (n === 4) || (tspinKind === 'full' && n >= 1);
   const b2b = lastClearWasHard && isHard;
 
+  if (n > 0) combo += 1;
   if (tspinKind === 'full') {
     points = [400, 800, 1200, 1600][n] * level;
-    label = ['T-SPIN', 'T-SPIN SINGLE', 'T-SPIN DOUBLE', 'T-SPIN TRIPLE'][n];
+    label = ['T 轉', 'T 轉一行', 'T 轉兩行！', 'T 轉三行！'][n]; color = '#d9a6ff';
     sfx.tspin();
   } else if (tspinKind === 'mini') {
     points = (n === 0 ? 100 : n === 1 ? 200 : 400) * level;
-    label = n === 1 ? 'T-SPIN MINI SINGLE' : 'T-SPIN MINI';
+    label = '小 T 轉'; color = '#d9a6ff';
     sfx.tspin();
   } else {
     points = [0, 100, 300, 500, 800][n] * level;
-    label = ['', 'SINGLE', 'DOUBLE', 'TRIPLE', 'QUAD!'][n];
-    if (n === 1) sfx.line1();
-    if (n === 2) sfx.line2();
-    if (n === 3) sfx.line3();
-    if (n === 4) { sfx.tetris(); shake = Math.max(shake, 12); }
+    label = ['', '一行', '兩行', '三行', '四行！'][n]; color = ['', '#cfe3ff', '#9fe8c0', '#ffd98a', '#6fe8ff'][n];
+    if (n === 4) { sfx.quad(); shake = Math.max(shake, 9); nudge(0, 420); }
+    else sfx.clear(n, combo);
   }
 
-  if (b2b) { points = Math.floor(points * 1.5); label = 'B2B ' + label; }
-  if (n > 0) {
-    combo += 1;
-    if (combo >= 1) {
-      points += 50 * combo * level;
-      label += ' ×' + (combo + 1);
-      sfx.combo();
-    }
+  if (b2b) { points = Math.floor(points * 1.5); label = '連發 ' + label; }
+  if (n > 0 && combo >= 1) {
+    points += 50 * combo * level;
+    label += '　連消 ×' + (combo + 1);
   }
   score += points;
   lines += n;
-  if (label) popups.push({ text: label, points, life: 1.8 });
+  if (label) { popups = popups.filter(p => p.big); pop(label, points, color, n === 4 || (tspinKind === 'full' && n > 0)); }
   if (n > 0) lastClearWasHard = isHard;
+  if (vs) vsClear(n, tspinKind, b2b);
 
-  // 升級（marathon / ultra）
+  // 升級（馬拉松、兩分鐘）
   if (MODES[modeKey].leveling) {
     const newLevel = Math.min(20, 1 + Math.floor(lines / 10));
     if (newLevel !== level) {
       level = newLevel;
       gravity = guidelineGravity(level);
-      popups.push({ text: 'LEVEL ' + level, points: 0, life: 1.5 });
+      pop('等級 ' + level, 0, '#ffffff', true);
       sfx.levelup();
     }
   }
+  setTheme(themeFor());
 
-  // 消行粒子
+  // 消行：從中間往兩邊噴
   for (const r of fullRows) {
     for (let c = 0; c < COLS; c++) {
-      if (board[r][c]) {
-        const color = PIECES[board[r][c]].color;
-        for (let k = 0; k < 3; k++) {
-          particles.push({
-            x: L.fx + c * L.B + L.B / 2,
-            y: L.fy + (r - HIDDEN) * L.B + L.B / 2,
-            dx: (Math.random() - 0.5) * 4, dy: (Math.random() - 0.5) * 4 - 1,
-            life: 0.6 + Math.random() * 0.5, color,
-          });
-        }
-      }
+      if (!board[r][c]) continue;
+      const [x, y] = cellXY(c, r);
+      spark(x, y, colorOf(board[r][c]), n === 4 ? 5 : 3, 90 + n * 45, 40);
     }
   }
 }
 
+// 把這幾行拿掉，上面的往下掉（rowOff＝畫面上還差幾格沒掉到，會自己補滑）
 function collapseRows(rows) {
+  const set = new Set(rows), off = [];
+  let gone = 0;
+  for (let r = TOTAL_ROWS - 1; r >= 0; r--) { if (set.has(r)) gone++; else off.push(rowOff[r] - gone); }
   for (const r of rows.slice().sort((a, b) => a - b)) {
     board.splice(r, 1);
     board.unshift(Array(COLS).fill(null));
   }
+  for (let i = 0; i < TOTAL_ROWS; i++) rowOff[TOTAL_ROWS - 1 - i] = off[i] || 0;
+}
+// 從底下擠上來一行
+function raise(row) {
+  const full = board[0].some(Boolean);
+  board.shift(); board.push(row);
+  for (let r = 0; r < TOTAL_ROWS; r++) rowOff[r] += 1;
+  return full;                       // true＝最上面的被擠出去了
 }
 
 // ===== 更新 =====
 function update(dt) {
-  music.tick(dt);
-  for (const p of particles) { p.x += p.dx; p.y += p.dy; p.dx *= 0.96; p.dy *= 0.96; p.dy += 0.15; p.life -= dt; }
-  particles = particles.filter(p => p.life > 0);
-  for (const p of popups) p.life -= dt;
-  popups = popups.filter(p => p.life > 0);
-  for (const t of trails) t.life -= dt;
-  trails = trails.filter(t => t.life > 0);
-  if (shake > 0) shake -= dt * 30;
+  music.tick();
+  updateFx(dt);
+  if (state === 'menu' || state === 'vsmenu' || state === 'album') { demoTick(dt); return; }
+  if (state !== 'playing' && state !== 'linefade') return;
+
+  if (ready > 0) {
+    const a = Math.ceil(ready / .5); ready -= dt; const b = Math.ceil(ready / .5);
+    if (ready <= 0) { ready = 0; sfx.go(); pop('開始！', 0, '#ffffff', true); } else if (a !== b && b <= 3) sfx.tick();
+    return;
+  }
+  if (vs) { vsUpdate(dt); if (state !== 'playing' && state !== 'linefade') return; if (vs.flip > 0) return; }
+
+  // 按住左右：連走（消行動畫時也繼續算時間，下一塊出來就接著走）
+  if (dasDir !== 0) {
+    const F = FEELS[settings.feel];
+    dasTimer += dt * 1000;
+    if (dasTimer >= F.das) {
+      dasMoveTimer += dt * 1000;
+      while (dasMoveTimer >= F.arr) { dasMoveTimer -= F.arr; tryMove(dasDir, 0); }
+    }
+  } else { dasTimer = 0; dasMoveTimer = 0; }
 
   if (state === 'linefade') {
     elapsed += dt;
     lineAnim.t += dt;
     if (lineAnim.t >= lineAnim.dur) {
-      const n = lineAnim.n;
+      const n = lineAnim.n, full = !lineAnim.crack.length;
+      for (const r of lineAnim.crack) board[r] = board[r].map(k => !k ? null : k[0] === 'h' ? 's' + k.slice(1) : isSoil(k) ? k : null);
       collapseRows(lineAnim.rows);
       lineAnim = null;
-      // Perfect Clear
-      if (board.every(row => row.every(v => v === null))) {
+      nudge(0, 130);
+      // 全清
+      if (full && board.every(row => row.every(v => v === null))) {
         const pc = [0, 800, 1200, 1800, 2000][n] * level;
         score += pc;
-        popups.push({ text: 'PERFECT CLEAR', points: pc, life: 2.2 });
-        sfx.tetris();
-        shake = Math.max(shake, 14);
+        pop('全清！', pc, '#ffffff', true);
+        sfx.perfect();
+        shake = Math.max(shake, 10);
+        for (let i = 0; i < 90; i++) spark(L.fx + Math.random() * COLS * L.B, L.fy + ROWS * L.B, PIECES[PIECE_KEYS[rnd(7)]].color, 1, 260, 420);
+        if (vs) vsSend('me', 6);
       }
-      // Sprint 完成
-      if (modeKey === 'sprint' && lines >= 40) { endGame('finished', 'FINISH!'); return; }
+      // 衝 40 行：完成
+      if (modeKey === 'sprint' && lines >= 40) { endGame('finished', '完成！'); return; }
       state = 'playing';
+      if (dig) digFill();
       spawnPiece();
     }
     return;
   }
 
-  if (state !== 'playing') return;
   elapsed += dt;
 
-  // Ultra 時間到
-  if (modeKey === 'ultra' && elapsed >= 120) { elapsed = 120; endGame('finished', 'TIME UP'); return; }
+  // 兩分鐘：時間到
+  if (modeKey === 'ultra' && elapsed >= 120) { elapsed = 120; endGame('finished', '時間到'); return; }
+  if (vs || dig) gravity = fallEvery();
+  music.rate = 1 + (dig ? Math.min(.7, dig.depth / 130) : vs ? clamp((elapsed - 60) / 240, 0, .35) : MODES[modeKey].leveling ? (level - 1) * .012 : 0) + (modeKey !== 'zen' && stackTopRow() - HIDDEN < 5 ? .12 : 0);
 
-  // DAS
-  if (dasDir !== 0) {
-    dasTimer += dt * 1000;
-    if (dasTimer >= DAS_DELAY) {
-      dasMoveTimer += dt * 1000;
-      while (dasMoveTimer >= DAS_INTERVAL) {
-        dasMoveTimer -= DAS_INTERVAL;
-        tryMove(dasDir, 0);
-      }
-    }
-  } else { dasTimer = 0; dasMoveTimer = 0; }
-
-  // 軟降（鍵盤）
+  // 往下加速（鍵盤）
   if (softDropping) {
     softDropTimer += dt * 1000;
     while (softDropTimer >= SOFT_DROP_INTERVAL) {
@@ -854,75 +1076,14 @@ function update(dt) {
     if (!tryMove(0, 1)) break;
   }
 
-  // 鎖定延遲
+  // 落地後一小段時間還能調整
   if (isGrounded()) {
     lockTimer += dt * 1000;
-    if (lockTimer >= LOCK_DELAY) lockPiece();
+    if (lockTimer >= LOCK_DELAY) { nudge(0, 60); lockPiece(); }
   } else {
     lockTimer = 0;
   }
 }
-
-// ===== 繪製 =====
-function font(px, bold) {
-  ctx.font = (bold ? 'bold ' : '') + Math.max(9, Math.round(px)) + 'px "Courier New", monospace';
-}
-function rrect(x, y, w, h, r) {
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
-  ctx.closePath();
-}
-
-function drawCell(x, y, size, kind, opts) {
-  opts = opts || {};
-  const color = PIECES[kind].color;
-  if (opts.ghost) {
-    ctx.strokeStyle = color;
-    ctx.lineWidth = Math.max(1.5, size * 0.07);
-    ctx.globalAlpha = 0.38;
-    ctx.strokeRect(x + size * 0.08, y + size * 0.08, size * 0.84, size * 0.84);
-    ctx.globalAlpha = 1;
-    return;
-  }
-  if (opts.flash) {
-    ctx.fillStyle = '#fff';
-    ctx.fillRect(x, y, size, size);
-    return;
-  }
-  const e = Math.max(2, size * 0.11);
-  const grd = ctx.createLinearGradient(x, y, x + size, y + size);
-  grd.addColorStop(0, shade(color, 30));
-  grd.addColorStop(1, shade(color, -40));
-  ctx.fillStyle = grd;
-  ctx.fillRect(x, y, size, size);
-  ctx.fillStyle = shade(color, 60);
-  ctx.fillRect(x, y, size, e);
-  ctx.fillRect(x, y, e, size);
-  ctx.fillStyle = shade(color, -70);
-  ctx.fillRect(x + size - e, y, e, size);
-  ctx.fillRect(x, y + size - e, size, e);
-  ctx.strokeStyle = 'rgba(0,0,0,0.6)';
-  ctx.lineWidth = 1;
-  ctx.strokeRect(x + 0.5, y + 0.5, size - 1, size - 1);
-}
-
-function drawBackground(t) {
-  ctx.fillStyle = '#05050e';
-  ctx.fillRect(0, 0, CW, CH);
-  for (const s of stars) {
-    const a = 0.25 + 0.55 * Math.abs(Math.sin(t * 0.0006 * s.z + s.tw));
-    ctx.globalAlpha = a * s.z;
-    ctx.fillStyle = '#aac4ff';
-    const sz = s.z * 1.8;
-    ctx.fillRect(s.x * CW, ((s.y + t * 0.000008 * s.z) % 1) * CH, sz, sz);
-  }
-  ctx.globalAlpha = 1;
-}
-
 function stackTopRow() {
   for (let r = 0; r < TOTAL_ROWS; r++) {
     for (let c = 0; c < COLS; c++) if (board[r][c]) return r;
@@ -930,410 +1091,1067 @@ function stackTopRow() {
   return TOTAL_ROWS;
 }
 
-function drawField(t) {
-  const B = L.B, fx = L.fx, fy = L.fy;
-  const FW = COLS * B, FH = ROWS * B;
-  ctx.fillStyle = 'rgba(10,12,28,0.92)';
-  ctx.fillRect(fx, fy, FW, FH);
-  // 格線
-  ctx.strokeStyle = 'rgba(80,100,140,0.14)';
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  for (let c = 1; c < COLS; c++) { ctx.moveTo(fx + c * B, fy); ctx.lineTo(fx + c * B, fy + FH); }
-  for (let r = 1; r < ROWS; r++) { ctx.moveTo(fx, fy + r * B); ctx.lineTo(fx + FW, fy + r * B); }
-  ctx.stroke();
-  // 危險警示
-  if (state === 'playing' && stackTopRow() - HIDDEN < 4) {
-    ctx.globalAlpha = 0.10 + 0.08 * Math.sin(t * 0.008);
-    const g = ctx.createLinearGradient(0, fy, 0, fy + FH * 0.3);
-    g.addColorStop(0, '#ff2040'); g.addColorStop(1, 'rgba(255,32,64,0)');
-    ctx.fillStyle = g;
-    ctx.fillRect(fx, fy, FW, FH * 0.3);
-    ctx.globalAlpha = 1;
+// ===== 電腦怎麼擺（對戰的對手、選單後面的示範都用它）=====
+// 每個放法算六件事：落點多高、消幾行、橫向和直向的坑坑疤疤、蓋住的洞、太深的井（Dellacherie 的方法）
+const ROT_N = { I: 2, O: 1, T: 4, S: 2, Z: 2, J: 4, L: 4 };
+const FULL_ROW = (1 << COLS) - 1;
+function aiScore(masks, cells, x, y, o) {
+  const g = masks.slice();
+  let top = 99, low = 0;
+  for (let r = 0; r < cells.length; r++) for (let c = 0; c < cells[r].length; c++) if (cells[r][c]) { g[y + r] |= 1 << (x + c); if (y + r < top) top = y + r; if (y + r > low) low = y + r; }
+  const h = g.filter(m => m !== FULL_ROW), n = TOTAL_ROWS - h.length;
+  while (h.length < TOTAL_ROWS) h.unshift(0);
+  let rt = 0, ct = 0, holes = 0, wells = 0, peak = TOTAL_ROWS;
+  for (let r = 0; r < TOTAL_ROWS; r++) {
+    const m = h[r]; if (!m) continue;
+    if (peak === TOTAL_ROWS) peak = r;
+    let p = 1;
+    for (let c = 0; c < COLS; c++) { const b = m >> c & 1; if (b !== p) rt++; p = b; }
+    if (!p) rt++;
   }
-  // 邊框（霓虹）
-  ctx.strokeStyle = '#506080';
-  ctx.lineWidth = 2;
-  ctx.shadowColor = '#3a5aff';
-  ctx.shadowBlur = 10;
-  ctx.strokeRect(fx - 1, fy - 1, FW + 2, FH + 2);
-  ctx.shadowBlur = 0;
-
-  // 硬降軌跡
-  for (const tr of trails) {
-    const a = (tr.life / 0.18) * 0.30;
-    const y1 = fy + (Math.max(tr.yFrom, HIDDEN) - HIDDEN) * B;
-    const y2 = fy + (tr.yTo - HIDDEN) * B;
-    if (y2 > y1) {
-      const g = ctx.createLinearGradient(0, y1, 0, y2);
-      g.addColorStop(0, 'rgba(255,255,255,0)');
-      g.addColorStop(1, 'rgba(255,255,255,' + a.toFixed(3) + ')');
-      ctx.fillStyle = g;
-      ctx.fillRect(fx + tr.col * B + B * 0.15, y1, B * 0.7, y2 - y1);
+  for (let c = 0; c < COLS; c++) {
+    let p = 0, seenOne = false, deep = 0;
+    for (let r = 0; r < TOTAL_ROWS; r++) {
+      const b = h[r] >> c & 1;
+      if (b !== p) ct++; p = b;
+      if (b) seenOne = true;
+      else if (seenOne) holes++;
+      else { const l = c === 0 || h[r] >> (c - 1) & 1, q = c === COLS - 1 || h[r] >> (c + 1) & 1; if (l && q) { deep++; if (!(o.quad && c === COLS - 1 && deep <= 4)) wells += deep; } }
     }
+    if (!p) ct++;
   }
-
-  // 盤面方塊
-  for (let r = HIDDEN; r < TOTAL_ROWS; r++) {
-    for (let c = 0; c < COLS; c++) {
-      const k = board[r][c];
-      if (!k) continue;
-      const flash = lineAnim && lineAnim.rows.includes(r) && (Math.floor(lineAnim.t * 24) % 2 === 0);
-      drawCell(fx + c * B, fy + (r - HIDDEN) * B, B, k, { flash });
+  const high = TOTAL_ROWS - peak;
+  let s = -4.5 * (TOTAL_ROWS - (top + low) / 2) + 3.42 * n - 3.22 * rt - 9.35 * ct - 7.9 * holes - 3.39 * wells;
+  if (o.quad && high < 12) {                       // 等長條的打法：最右邊那一欄留著
+    if (n === 4) s += 60; else if (n) s -= 12;
+    for (let r = y; r < y + cells.length; r++) for (let c = 0; c < cells[0].length; c++) if (n < 4 && cells[r - y][c] && x + c === COLS - 1) s -= 9;
+  }
+  return s;
+}
+function aiPick(bd, kind, o = {}) {
+  const masks = bd.map(r => r.reduce((m, k, c) => k ? m | 1 << c : m, 0));
+  let top = -1e9, pick = null;
+  for (let rot = 0; rot < (o.noRot ? 1 : ROT_N[kind]); rot++) {
+    const cells = PIECES[kind].shapes[rot];
+    for (let x = -2; x < COLS; x++) {
+      if (!fits(bd, cells, x, 0)) continue;
+      let y = 0; while (fits(bd, cells, x, y + 1)) y++;
+      const s = aiScore(masks, cells, x, y, o) + (o.noise ? (Math.random() - .5) * o.noise : 0);
+      if (s > top) { top = s; pick = { rot, x, y }; }
     }
   }
+  return pick;
+}
+function putCells(bd, cells, x, y, kind) { for (let r = 0; r < cells.length; r++) for (let c = 0; c < cells[r].length; c++) if (cells[r][c] && y + r >= 0) bd[y + r][x + c] = kind; }
+function fullRowsOf(bd) { const out = []; for (let r = 0; r < TOTAL_ROWS; r++) if (bd[r].every(Boolean)) out.push(r); return out; }
+function dropRows(bd, rows) { for (const r of rows) { bd.splice(r, 1); bd.unshift(Array(COLS).fill(null)); } }
 
-  // Ghost + 當前方塊
-  if (current && state !== 'linefade') {
-    if (settings.ghost) {
-      const gy = getGhostY();
-      for (let r = 0; r < current.cells.length; r++) {
-        for (let c = 0; c < current.cells[r].length; c++) {
-          if (!current.cells[r][c]) continue;
-          const by = gy + r;
-          if (by < HIDDEN) continue;
-          drawCell(fx + (current.x + c) * B, fy + (by - HIDDEN) * B, B, current.kind, { ghost: true });
-        }
-      }
-    }
-    for (let r = 0; r < current.cells.length; r++) {
-      for (let c = 0; c < current.cells[r].length; c++) {
-        if (!current.cells[r][c]) continue;
-        const by = current.y + r;
-        if (by < HIDDEN) continue;
-        drawCell(fx + (current.x + c) * B, fy + (by - HIDDEN) * B, B, current.kind);
-      }
-    }
+// 選單後面：電腦自己慢慢玩
+let demo = null;
+function demoTick(dt) {
+  if (!demo) demo = { bd: makeBoard(), bag: [], cur: null, t: 0 };
+  const D = demo;
+  if (!D.cur) {
+    if (!D.bag.length) D.bag = PIECE_KEYS.slice().sort(() => Math.random() - .5);
+    const kind = D.bag.pop(), p = aiPick(D.bd, kind, { noise: 6 });
+    if (!p || p.y < 8) { demo = null; return; }
+    D.cur = { kind, ...p, yy: 0, spin: 0 }; D.t = 0;
+  }
+  D.t += dt;
+  const c = D.cur; c.yy = Math.min(c.y, D.t * 9);
+  if (c.yy >= c.y) {
+    putCells(D.bd, PIECES[c.kind].shapes[c.rot], c.x, c.y, c.kind);
+    dropRows(D.bd, fullRowsOf(D.bd));
+    D.cur = null;
   }
 }
 
-function drawPieceMini(cx, cy, kind, scale, alpha) {
+// ===== 對戰 =====
+const FOES = [
+  { id: 'o', kind: 'O', name: '方方', pps: .36, noise: 62, every: 10, trick: 'press',   hi: '我不急，你也不用急。',       win: '慢慢來，比較快。',       lose: '你手腳好快……' },
+  { id: 'l', kind: 'L', name: '拐拐', pps: .46, noise: 52, every: 9, trick: 'freeze',  hi: '前面要轉彎，坐好。',         win: '你轉不過來吧。',         lose: '我自己繞暈了。' },
+  { id: 'j', kind: 'J', name: '鉤鉤', pps: .56, noise: 44, every: 8, trick: 'curtain', hi: '你的下一塊，我鉤走了。',     win: '看不到，很慌吧。',       lose: '還你，還你啦。' },
+  { id: 'z', kind: 'Z', name: '歪歪', pps: .62, noise: 38, every: 12, trick: 'messy',   hi: '歪一點才好看。',             win: '亂歸亂，我贏了。',       lose: '你把我扶正了。' },
+  { id: 's', kind: 'S', name: '滑滑', pps: .74, noise: 30, every: 9, trick: 'sweep',   hi: '地板剛拖過，小心。',         win: '滑倒了吧。',             lose: '被你掃光了。' },
+  { id: 't', kind: 'T', name: '轉轉', pps: .88, noise: 20, every: 8, trick: 'flip',    hi: '換個方向看看。',             win: '左邊是右邊喔。',         lose: '頭好暈……' },
+  { id: 'i', kind: 'I', name: '竹竿', pps: .96, noise: 14, every: 13, quad: true, trick: 'spear', hi: '我只等一種方塊，就是我自己。', win: '四行，剛剛好。', lose: '我折到了。' },
+  { id: 'x', kind: 'X', name: '黑塊', pps: 1.2, noise: 6,  every: 8, quad: true, trick: 'dark',  hi: '他們都說只有七種。',           win: '現在你知道有第八種了。', lose: '原來我也會被消掉。' },
+];
+const TRICKS = {
+  press:   { name: '重壓', desc: '方塊猛往下掉 8 秒',           hurt: '方塊變重了！' },
+  freeze:  { name: '定身', desc: '接下來兩塊不能轉',            hurt: '兩塊不能轉！' },
+  curtain: { name: '遮簾', desc: '10 秒看不到預告和落點',       hurt: '看不到下一塊！' },
+  messy:   { name: '歪樓', desc: '送 3 行，洞都不一樣',         hurt: '3 行歪樓！' },
+  sweep:   { name: '掃地', desc: '把自己最底下兩行掃掉',        hurt: '他掃掉兩行！' },
+  flip:    { name: '翻面', desc: '整個盤面左右翻過來',          hurt: '左右翻面！' },
+  spear:   { name: '長矛', desc: '送 4 行，洞在同一直線',       hurt: '4 行長矛！' },
+  dark:    { name: '關燈', desc: '8 秒只看得到方塊附近',        hurt: '關燈了！' },
+};
+const TRICK_NEED = 8;          // 我消幾行可以放一次招
+function foeTop() { let i = 0; while (i < FOES.length - 1 && vsData.beat[FOES[i].id]) i++; return i; }
+function learned() { return FOES.filter(f => vsData.beat[f.id]).map(f => f.trick); }
+function myTrick() { const l = learned(); return l.includes(vsData.trick) ? vsData.trick : l[l.length - 1] || ''; }
+
+function vsStart(i) {
+  const foe = FOES[clamp(i, 0, FOES.length - 1)];
+  vs = { i: FOES.indexOf(foe), foe, bd: makeBoard(), bag: [], cur: null, plan: null, p: 0, in: [], out: [], gauge: 0, foeGauge: 0, trick: myTrick(),
+    fx: { press: 0, freeze: 0, curtain: 0, dark: 0 }, daze: 0, dazeN: 0, rush: 0, stun: 0, noRot: 0, b2b: false, combo: -1, lines: 0,
+    sent: 0, got: 0, cut: null, flip: 0, mood: 'calm', moodT: 0, say: foe.hi, sayT: 3, over: '', rec: false, shake: 0, flash: 0, off: new Float32Array(TOTAL_ROWS) };
+}
+// 一次消行打過去幾行
+function attackOf(n, tspin, b2b, cb) {
+  let a = tspin === 'full' ? [0, 2, 4, 6][n] : [0, 0, 1, 2, 4][n];
+  if (b2b) a += 1;
+  if (cb >= 2) a += Math.min(4, Math.floor(cb / 2));
+  return a;
+}
+const vsHeat = () => elapsed < 90 ? 1 : elapsed < 150 ? 1.5 : 2;        // 打久了垃圾加重，不會沒完沒了
+function vsClear(n, tspin, b2b) {
+  if (n > 0) { const was = vs.gauge; vs.gauge = Math.min(TRICK_NEED, vs.gauge + n); if (vs.trick && was < TRICK_NEED && vs.gauge >= TRICK_NEED) sfx.ready(); }
+  vsSend('me', attackOf(n, tspin, b2b, combo));
+}
+function vsSend(who, n) {
+  if (!vs || vs.over || n <= 0) return;
+  n = Math.ceil(n * vsHeat());
+  const mine = who === 'me' ? vs.in : vs.out, to = who === 'me' ? vs.out : vs.in;
+  while (n > 0 && mine.length) { const g = mine[0], k = Math.min(g.n, n); g.n -= k; n -= k; if (!g.n) mine.shift(); }   // 先抵掉打過來的
+  if (n <= 0) return;
+  const g = { n, hole: rnd(COLS), messy: false, t: 0 };
+  to.push(g);
+  if (who === 'me') { vs.sent += n; sfx.attack(n); vsOrb(true, n); } else { vs.got += n; vsOrb(false, n); vs.mood = 'happy'; vs.moodT = 1.4; }
+}
+function vsOrb(mine, n) {
+  if (!L.foe) return;
+  const me = [L.fx + COLS * L.B / 2, L.fy + ROWS * L.B * .6], it = [L.foe.x + L.foe.w / 2, L.foe.y + L.foe.h * .6], [a, b] = mine ? [me, it] : [it, me];
+  orbs.push({ x0: a[0], y0: a[1], x1: b[0], y1: b[1], t: 0, dur: .45, n, color: mine ? '#7fe3ff' : '#ff7a7a', done: () => { if (vs) { if (mine) { vs.shake = .3; vs.mood = 'hurt'; vs.moodT = 1; } else { nudge(0, 120); } spark(b[0], b[1], mine ? '#7fe3ff' : '#ff7a7a', 14, 160); } } });
+}
+function pushGarbage(bd, list, max, age, off) {
+  let room = max, n = 0, over = false;
+  while (room > 0 && list.length && list[0].t >= age) {
+    const g = list[0], k = Math.min(g.n, room);
+    for (let i = 0; i < k; i++) {
+      if (bd[0].some(Boolean) || bd[1].some(Boolean)) over = true;
+      bd.shift();
+      const row = Array(COLS).fill('g'); row[g.messy ? rnd(COLS) : g.hole] = null; bd.push(row);
+      for (let r = 0; r < TOTAL_ROWS; r++) off[r] += 1;
+    }
+    g.n -= k; room -= k; n += k; if (!g.n) list.shift();
+  }
+  return { n, over };
+}
+// 我放完一塊又沒消行：收垃圾。回傳 true＝被擠爆
+function vsTake() {
+  const { n, over } = pushGarbage(board, vs.in, 6, .5, rowOff);
+  if (n) { sfx.garbage(n); nudge(0, -160); }
+  return over;
+}
+function vsOver(win) {
+  if (!vs || vs.over) return;
+  vs.over = win ? 'win' : 'lose';
+  vs.mood = win ? 'dead' : 'happy'; vs.say = win ? vs.foe.lose : vs.foe.win; vs.sayT = 99;
+  if (win) {
+    const id = vs.foe.id, old = vsData.beat[id];
+    vs.first = !old; vs.rec = !old || elapsed < old;
+    if (vs.rec) vsData.beat[id] = Math.round(elapsed * 10) / 10;
+    if (vs.first) vsData.trick = vs.foe.trick;
+    store('tetris2_vs', vsData);
+    if (L.foe) for (let i = 0; i < 6; i++) spark(L.foe.x + Math.random() * L.foe.w, L.foe.y + Math.random() * L.foe.h, PIECES[PIECE_KEYS[rnd(7)]].color, 12, 260, 80);
+    sfx.boom();
+  }
+  endGame(win ? 'finished' : 'gameover', win ? '贏了！' : '輸了');
+}
+// 放招：who＝'me' 我放、'foe' 對手放
+function useTrick() {
+  if (!vs || vs.over || state !== 'playing' || ready > 0 || vs.cut) return;
+  if (!vs.trick || vs.gauge < TRICK_NEED) { sfx.bump(); return; }
+  vs.gauge = 0;
+  vs.cut = { who: 'me', id: vs.trick, t: 0 };
+  sfx.trick();
+}
+function vsCast(who, id) {
+  const v = vs, mine = who === 'me';
+  if (mine) { v.mood = 'hurt'; v.moodT = 2; v.shake = .4; }
+  switch (id) {
+    case 'press':   if (mine) { v.daze = 8; v.dazeN = 60; v.rush = 8; } else v.fx.press = 8; break;
+    case 'freeze':  if (mine) { v.noRot = 3; } else v.fx.freeze = 2; break;
+    case 'curtain': if (mine) { v.daze = 10; v.dazeN = 30; v.slow = 10; } else v.fx.curtain = 10; break;
+    case 'messy':   (mine ? v.out : v.in).push({ n: 3, hole: 0, messy: true, t: 1 }); break;
+    case 'spear':   (mine ? v.out : v.in).push({ n: 4, hole: rnd(COLS), messy: false, t: 1 }); break;
+    case 'sweep':   vsSweep(mine); break;
+    case 'flip':    if (mine) { for (const r of v.bd) r.reverse(); v.cur = null; v.stun = 4; } else { v.flip = .6; v.flipped = false; } break;
+    case 'dark':    if (mine) { v.daze = 8; v.dazeN = 80; } else v.fx.dark = 8; break;
+  }
+  if (!mine) pop(TRICKS[id].hurt, 0, '#ff9a9a', true);
+  sfx.warn();
+}
+function vsSweep(mine) {
+  const bd = mine ? board : vs.bd;
+  const rows = [TOTAL_ROWS - 2, TOTAL_ROWS - 1].filter(r => bd[r].some(Boolean));
+  if (!rows.length) return;
+  if (!mine) { dropRows(bd, rows); vs.cur = null; vs.flash = .25; return; }
+  for (const r of rows) for (let c = 0; c < COLS; c++) if (bd[r][c]) { const [x, y] = cellXY(c, r); spark(x, y, colorOf(bd[r][c]), 4, 180, 60); }
+  collapseRows(rows);                              // 上面的往下掉，手上這塊只會更空，不會卡住
+  sfx.clear(2, 0);
+}
+function vsFlipMe() {
+  for (const r of board) r.reverse();
+  if (!current) return;
+  current.x = COLS - current.x - current.cells[0].length;
+  for (const [dx, dy] of [[0, 0], [1, 0], [-1, 0], [0, -1], [1, -1], [-1, -1], [0, -2], [2, 0], [-2, 0], [0, -3], [0, -4]]) if (fits(board, current.cells, current.x + dx, current.y + dy)) { current.x += dx; current.y += dy; break; }
+  seen.x = current.x; seen.y = current.y;
+}
+function vsUpdate(dt) {
+  const v = vs, F = v.foe;
+  for (const g of v.in) g.t += dt;
+  for (const g of v.out) g.t += dt;
+  for (const k of ['press', 'curtain', 'dark']) v.fx[k] = Math.max(0, v.fx[k] - dt);
+  for (const k of ['daze', 'rush', 'stun', 'slow', 'moodT', 'sayT', 'shake', 'flash']) v[k] = Math.max(0, (v[k] || 0) - dt);
+  for (let r = 0; r < TOTAL_ROWS; r++) if (v.off[r]) { v.off[r] *= Math.exp(-dt * 20); if (Math.abs(v.off[r]) < .02) v.off[r] = 0; }
+  if (!v.moodT) { const top = v.bd.findIndex(r => r.some(Boolean)); v.mood = top >= 0 && top < 9 ? 'worry' : 'calm'; }
+  if (v.cut) {
+    const a = v.cut.t; v.cut.t += dt;
+    if (a < .55 && v.cut.t >= .55) vsCast(v.cut.who, v.cut.id);
+    if (v.cut && v.cut.t >= 1.3) v.cut = null;
+  }
+  if (v.flip > 0) { v.flip -= dt; if (!v.flipped && v.flip <= .3) { v.flipped = true; vsFlipMe(); } if (v.flip <= 0) v.flip = 0; }
+  if (v.over) return;
+  if (v.foeGauge >= F.every && !v.cut) { v.foeGauge -= F.every; v.cut = { who: 'foe', id: F.trick, t: 0 }; v.mood = 'happy'; v.moodT = 1.6; sfx.trick(); }
+  if (v.stun > 0) return;
+  // 電腦：想好放哪 → 移過去 → 放下
+  if (!v.cur) {
+    if (!v.bag.length) { v.bag = PIECE_KEYS.slice(); for (let i = 6; i > 0; i--) { const j = rnd(i + 1); [v.bag[i], v.bag[j]] = [v.bag[j], v.bag[i]]; } }
+    const kind = v.bag.pop();
+    v.plan = aiPick(v.bd, kind, { noise: F.noise + (v.daze > 0 ? v.dazeN : 0), quad: F.quad, noRot: v.noRot > 0 });
+    if (!v.plan) { vsOver(true); return; }
+    v.cur = { kind, rot: 0, x: 3, y: 0 }; v.p = 0;
+  }
+  v.p += dt * F.pps * (v.slow > 0 ? .55 : 1) * (v.rush > 0 ? 1.3 : 1) * (1 + clamp((elapsed - 90) / 150, 0, .5));
+  const c = v.cur, m = clamp(v.p / .65, 0, 1);
+  c.x = Math.round(3 + (v.plan.x - 3) * m); c.rot = v.p > .3 ? v.plan.rot : 0; c.y = v.p < .8 ? Math.min(v.plan.y, v.p * 4) : v.plan.y * (v.p - .8) / .2 + 3.2 * (1 - (v.p - .8) / .2);
+  if (v.p >= 1) {
+    putCells(v.bd, PIECES[c.kind].shapes[v.plan.rot], v.plan.x, v.plan.y, c.kind);
+    v.cur = null; if (v.noRot > 0) v.noRot--;
+    const full = fullRowsOf(v.bd), n = full.length;
+    if (n) {
+      dropRows(v.bd, full);
+      v.combo++; v.lines += n; v.foeGauge += n; v.flash = .25;
+      const hard = n === 4; vsSend('foe', attackOf(n, 'none', hard && v.b2b, v.combo)); v.b2b = hard;
+    } else {
+      v.combo = -1;
+      const { n: k, over } = pushGarbage(v.bd, v.out, 6, .5, v.off);
+      if (k) { v.shake = .3; v.mood = 'hurt'; v.moodT = 1.2; }
+      if (over) { vsOver(true); return; }
+    }
+    if (v.bd[0].some(Boolean) || v.bd[1].some(Boolean)) vsOver(true);
+  }
+}
+
+// ===== 挖寶 =====
+const DIG_ROWS = 8;            // 底下一直維持這麼多行土
+const LAYERS = [
+  { name: '泥土層', from: 0,  color: '#9c6b3c', th: 3 },
+  { name: '岩石層', from: 10, color: '#7b8494', th: 8 },
+  { name: '冰層',   from: 22, color: '#6cbfe6', th: 4 },
+  { name: '岩漿層', from: 38, color: '#c9512c', th: 5 },
+  { name: '水晶層', from: 58, color: '#9a62dd', th: 6 },
+];
+const layerAt = m => { let i = 0; while (i < LAYERS.length - 1 && m >= LAYERS[i + 1].from) i++; return i; };
+const TREASURES = [
+  { name: '陶罐',       layer: 0 }, { name: '古錢幣',     layer: 0 }, { name: '生鏽的鑰匙', layer: 0 },
+  { name: '菊石化石',   layer: 1 }, { name: '三葉蟲',     layer: 1 }, { name: '恐龍牙',     layer: 1 },
+  { name: '長毛象牙',   layer: 2 }, { name: '冰封的魚',   layer: 2 },
+  { name: '黑曜石',     layer: 3 }, { name: '火蛋白石',   layer: 3 },
+  { name: '紫水晶',     layer: 4 }, { name: '流星碎片',   layer: 4 },
+];
+// 土的代號：s＋層＝普通、h＋層＝硬土（要挖兩次）、t＋編號＝藏著寶物、x＋層＝炸藥
+const isSoil = k => !!k && (k[0] === 's' || k[0] === 'h' || k[0] === 't' || k[0] === 'x');
+const soilLayer = k => k[0] === 't' ? TREASURES[+k.slice(1)].layer : +k.slice(1);
+const colorOf = k => PIECES[k] ? PIECES[k].color : k === 'g' ? '#788296' : k === 'X' ? '#54487a' : isSoil(k) ? LAYERS[soilLayer(k)].color : '#555a6b';
+const quakeEvery = () => Math.max(7, 14 - Math.floor(dig.depth / 12));
+const treasureCount = () => TREASURES.filter((_, i) => album[i]).length;
+
+function digStart() {
+  dig = { depth: 0, next: 0, hole: rnd(COLS), quake: 14, found: [], fresh: [] };
+  for (let i = 0; i < DIG_ROWS; i++) { board.shift(); board.push(digRow(dig.next++)); }
+}
+function digRow(m) {
+  const la = layerAt(m), row = Array(COLS).fill('s' + la);
+  if (Math.random() < .6 + la * .08) dig.hole = (dig.hole + 1 + rnd(COLS - 1)) % COLS;      // 越深，洞越不會在同一直線
+  row[dig.hole] = null;
+  if (Math.random() < .3) row[(dig.hole + 2 + rnd(COLS - 3)) % COLS] = null;
+  const at = () => { let c = rnd(COLS); while (!row[c]) c = (c + 1) % COLS; return c; }, p = Math.random();
+  if (m >= 3 && p < .22) {
+    const of = TREASURES.map((t, i) => i).filter(i => TREASURES[i].layer === la), fresh = of.filter(i => !album[i] && !dig.found.includes(i));
+    const from = fresh.length && Math.random() < .75 ? fresh : of;
+    row[at()] = 't' + from[rnd(from.length)];
+  } else if (m >= 5 && p < .30) row[at()] = 'x' + la;
+  else if (la >= 1 && p < .44 + la * .02) for (let c = 0; c < COLS; c++) if (row[c]) row[c] = 'h' + la;
+  return row;
+}
+const soilRows = () => board.reduce((n, r) => n + (r.some(isSoil) ? 1 : 0), 0);
+function digFill() {
+  let n = 0;
+  while (soilRows() < DIG_ROWS && n < DIG_ROWS) { raise(digRow(dig.next++)); n++; }
+  if (n) { sfx.dirt(); nudge(0, -40 * n); }
+}
+// 每放一塊沒消行：離地震近一步
+function digTurn() {
+  if (--dig.quake > 0) return;
+  dig.quake = quakeEvery();
+  raise(digRow(dig.next++));
+  shake = 7; nudge(0, -140); sfx.garbage(2);
+  pop('地震！', 0, '#ffb37a');
+}
+// 消行的時候：硬土只裂開、炸藥連上下兩行一起炸、寶物收起來
+function digClear(full) {
+  const A = lineAnim, gone = new Set(), crack = [];
+  for (const r of full) (board[r].some(k => k && k[0] === 'h') ? crack.push(r) : gone.add(r));
+  for (const r of full) for (let c = 0; c < COLS; c++) {
+    const k = board[r][c];
+    if (!k || k[0] !== 'x') continue;
+    for (const q of [r - 1, r + 1]) if (board[q] && board[q].some(Boolean)) gone.add(q);
+    const [x, y] = cellXY(c, r); spark(x, y, '#ffb347', 40, 420, 60); spark(x, y, '#ff5a3c', 24, 300, 40);
+    shake = 12; sfx.boom(); pop('轟！', 0, '#ffb347', true);
+  }
+  A.rows = [...gone].sort((a, b) => a - b);
+  A.crack = crack.filter(r => !gone.has(r));
+  if (A.crack.length) sfx.clang();
+  let n = 0;
+  for (const r of A.rows) {
+    if (board[r].some(isSoil)) n++;
+    for (const k of board[r]) if (k && k[0] === 't') digFind(+k.slice(1));
+    for (let c = 0; c < COLS; c++) if (isSoil(board[r][c])) { const [x, y] = cellXY(c, r); spark(x, y, colorOf(board[r][c]), 4, 170, 60); }
+  }
+  if (!n) return;
+  const was = layerAt(dig.depth);
+  dig.depth += n; dig.quake = Math.min(quakeEvery(), dig.quake + n * 2);
+  sfx.dirt();
+  const now = layerAt(dig.depth);
+  if (now !== was) { pop(LAYERS[now].name, 0, LAYERS[now].color, true); sfx.levelup(); }
+  setTheme(themeFor());
+}
+function digFind(i) {
+  const isNew = !album[i];
+  album[i] = (album[i] || 0) + 1; store('tetris2_dig_album', album);
+  dig.found.push(i); if (isNew) dig.fresh.push(i);
+  score += 500;
+  popups.push({ text: (isNew ? '新寶物　' : '') + TREASURES[i].name, icon: i, points: 500, life: 2.4, max: 2.4, color: '#ffe27a', big: true });
+  sfx.treasure();
+}
+
+// ===== 畫圖工具 =====
+const FONT = '-apple-system, BlinkMacSystemFont, "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif';
+function font(px, w = 700) { ctx.font = w + ' ' + Math.max(9, Math.round(px * 10) / 10) + 'px ' + FONT; }
+function text(s, x, y, px, color, align = 'left', w = 700, maxW = 0) {
+  font(px, w);
+  if (maxW) { const m = ctx.measureText(s).width; if (m > maxW) font(px * maxW / m, w); }
+  ctx.textAlign = align; ctx.fillStyle = color; ctx.fillText(s, x, y);
+}
+function rrect(x, y, w, h, r, g = ctx) {
+  r = Math.max(0, Math.min(r, w / 2, h / 2));
+  g.beginPath();
+  g.moveTo(x + r, y);
+  g.arcTo(x + w, y, x + w, y + h, r);
+  g.arcTo(x + w, y + h, x, y + h, r);
+  g.arcTo(x, y + h, x, y, r);
+  g.arcTo(x, y, x + w, y, r);
+  g.closePath();
+}
+function rgba(hex, a) { const n = parseInt(hex.slice(1), 16); return `rgba(${n >> 16 & 255},${n >> 8 & 255},${n & 255},${a})`; }
+function panel(x, y, w, h, r = 10, fill = 'rgba(9,12,26,.8)', line = 'rgba(150,180,240,.22)') {
+  rrect(x, y, w, h, r); ctx.fillStyle = fill; ctx.fill(); ctx.strokeStyle = line; ctx.lineWidth = 1.5; ctx.stroke();
+}
+// o：on 選中、main 主要按鈕、px 字級、dim 不能按
+function button(id, label, x, y, w, h, o = {}) {
+  const hot = zone(id, x, y, w, h), down = uiDown.id === id && performance.now() - uiDown.t < 150, r = o.r || Math.min(14, h * .32);
+  if (down) { x += w * .02; w *= .96; y += h * .02; h *= .96; }
+  if (o.main) { const g = ctx.createLinearGradient(0, y, 0, y + h); g.addColorStop(0, hot ? '#ffe488' : '#ffd75a'); g.addColorStop(1, hot ? '#ffc93a' : '#f3b323'); rrect(x, y, w, h, r); ctx.fillStyle = g; ctx.fill(); }
+  else panel(x, y, w, h, r, o.on ? 'rgba(88,140,255,.32)' : hot ? 'rgba(88,120,200,.34)' : 'rgba(20,27,56,.78)', o.on ? '#8fc4ff' : hot ? 'rgba(170,200,255,.6)' : 'rgba(140,170,230,.28)');
+  ctx.textBaseline = 'middle';
+  text(label, x + w / 2, y + h / 2 + 1, o.px || Math.min(h * .42, 18), o.main ? '#3a2600' : o.dim ? '#5c6788' : '#e8eeff', 'center', o.main ? 800 : 700, w - 10);
+  ctx.textBaseline = 'alphabetic';
+}
+
+// ===== 方塊的樣子（畫好存起來，之後每一格只是貼圖）=====
+const ICONS = [   // 寶物：9×9 像素
+  '..kkkkk..|..kBBBk..|...kBk...|..kBBBk..|.kBbbBBk.|.kBBBBBk.|.kBbbbBk.|..kBBBk..|...kkk...',
+  '...ooo...|..oyyyo..|.oyYyyyo.|oyYnnnyyo|oyynYnyyo|oyynnnyyo|.oyyyyyo.|..oyyyo..|...ooo...',
+  '.........|.kkk.....|kBBBk....|kB.Bkkkkk|kB.BBBBBk|kBBBkkBkB|.kkk..k.k|.........|.........',
+  '..kkkkk..|.kIIIIIk.|kIikkkIIk|kIkiiIkIk|kIkiIkIIk|kIkkkIIk.|kIIIIIkk.|.kIIIIIIk|..kkkkkk.',
+  '...kkk...|..kgggk..|.kgGgGgk.|kgkggGkgk|kggkGkggk|kgkggGkgk|.kgkGkgk.|..kgggk..|...kkk...',
+  '.kkkkk...|kiiiiik..|kiiiiIk..|.kiiiIk..|.kiiiIk..|..kiiIk..|..kiIk...|...kIk...|....k....',
+  'kk.......|kiik.....|.kiiik...|..kiiik..|...kiiik.|...kiiik.|..kiiik..|.kiikk...|.kkk.....',
+  'ccccccccc|cC.....Cc|c..kk...c|c.keek.kc|ckenEekkc|ckeeeekkc|c.keek.kc|c..kk..Cc|ccccccccc',
+  '....k....|...knk...|..knvnk..|.knvvnnk.|.knvnnnk.|knvnnnvnk|knnnvnnnk|.knnnnnk.|..kkkkk..',
+  '...kkk...|.kkrRrkk.|krRYRrrrk|krYwYRrrk|krRYRrRrk|krrRrYRrk|.krrrRrk.|..krrrk..|...kkk...',
+  '....k....|...kPk...|.k.kPpk..|kPkPPpkk.|kPpkPpkPk|kPpkPpkPp|kPppPppPp|.kpppppk.|..kkkkk..',
+  '....y....|....y....|...yYy...|yyyYwYyyy|.yYwwwYy.|..yYwYy..|..yYyYy..|.yy...yy.|.y.....y.',
+].map(s => s.split('|'));
+const INK = { k: '#2a1a12', b: '#8a5a33', B: '#d09a5c', y: '#ffd24a', Y: '#fff0a8', o: '#c9841f', w: '#ffffff', g: '#9aa3b2', G: '#d5dbe6', c: '#7fd8f5', C: '#e2fbff', r: '#d8402f', R: '#ff9a7a', p: '#9455e6', P: '#dcb4ff', e: '#3f8f9e', E: '#8fe0d2', n: '#15121c', v: '#5d5680', i: '#f6eed8', I: '#d3bf93' };
+function paintIcon(g, i, x, y, s, dark) {
+  const u = s / 9;
+  ICONS[i].forEach((row, r) => { for (let c = 0; c < 9; c++) { const k = row[c]; if (k === '.') continue; g.fillStyle = dark ? 'rgba(130,145,190,.28)' : INK[k]; const x0 = Math.round(x + c * u), y0 = Math.round(y + r * u); g.fillRect(x0, y0, Math.round(x + (c + 1) * u) - x0, Math.round(y + (r + 1) * u) - y0); } });
+}
+function paintCell(g, s, kind) {
+  const soil = isSoil(kind), base = colorOf(kind), r = s * (soil ? .08 : .15);
+  const box = (x, y, w, h, q, fill) => { rrect(x, y, w, h, q, g); g.fillStyle = fill; g.fill(); };
+  box(0, 0, s, s, r, shade(base, -82));
+  const gr = g.createLinearGradient(0, 0, 0, s);
+  gr.addColorStop(0, shade(base, soil ? 18 : 40)); gr.addColorStop(.5, base); gr.addColorStop(1, shade(base, -34));
+  box(s * .045, s * .04, s * .91, s * .87, r * .8, gr);
+  if (!soil) {
+    box(s * .13, s * .1, s * .74, s * .1, s * .05, 'rgba(255,255,255,.5)');
+    box(s * .2, s * .27, s * .6, s * .48, s * .1, 'rgba(255,255,255,.14)');
+    box(s * .1, s * .8, s * .8, s * .06, s * .03, 'rgba(0,0,0,.18)');
+    if (kind === 'g') { g.strokeStyle = 'rgba(20,24,34,.45)'; g.lineWidth = Math.max(1, s * .06); g.beginPath(); g.moveTo(s * .34, s * .36); g.lineTo(s * .66, s * .68); g.moveTo(s * .66, s * .36); g.lineTo(s * .34, s * .68); g.stroke(); }
+    return;
+  }
+  // 土：撒一些顆粒
+  let sd = 11 + soilLayer(kind) * 97; const rr = () => (sd = sd * 16807 % 2147483647) / 2147483647;
+  for (let i = 0; i < 12; i++) box(s * (.06 + rr() * .74), s * (.08 + rr() * .68), s * (.06 + rr() * .16), s * (.05 + rr() * .09), s * .03, i % 2 ? 'rgba(0,0,0,.17)' : 'rgba(255,255,255,.15)');
+  if (kind[0] === 'h') {        // 硬土：包鐵邊、四顆鉚釘
+    g.strokeStyle = 'rgba(16,18,26,.75)'; g.lineWidth = s * .12; rrect(s * .1, s * .1, s * .8, s * .78, s * .06, g); g.stroke();
+    for (const [x, y] of [[.2, .2], [.8, .2], [.2, .78], [.8, .78]]) box(s * x - s * .055, s * y - s * .055, s * .11, s * .11, s * .06, 'rgba(235,240,255,.75)');
+  }
+  if (kind[0] === 'x') {        // 炸藥
+    for (let i = 0; i < 3; i++) { box(s * (.2 + i * .21), s * .32, s * .17, s * .52, s * .05, '#c22a22'); box(s * (.2 + i * .21), s * .36, s * .06, s * .44, s * .03, 'rgba(255,255,255,.35)'); }
+    box(s * .16, s * .52, s * .68, s * .1, 0, '#e9c66a');
+    g.strokeStyle = '#f5e7c0'; g.lineWidth = s * .05; g.beginPath(); g.moveTo(s * .5, s * .32); g.quadraticCurveTo(s * .52, s * .14, s * .7, s * .16); g.stroke();
+    box(s * .66, s * .08, s * .14, s * .14, s * .07, '#ffd24a');
+  }
+  if (kind[0] === 't') { g.fillStyle = 'rgba(255,240,180,.28)'; g.beginPath(); g.arc(s / 2, s * .48, s * .42, 0, 6.3); g.fill(); paintIcon(g, +kind.slice(1), s * .17, s * .14, s * .66); }
+}
+const cellCache = new Map();
+function cellSprite(kind, size) {
+  const px = Math.max(3, Math.round(size * DPR)), key = kind + px;
+  let c = cellCache.get(key);
+  if (!c) { if (cellCache.size > 220) cellCache.clear(); c = document.createElement('canvas'); c.width = c.height = px; paintCell(c.getContext('2d'), px, kind); cellCache.set(key, c); }
+  return c;
+}
+function drawCell(x, y, size, kind) { ctx.drawImage(cellSprite(kind, size), x, y, size, size); }
+function drawGhostCell(x, y, size, kind) {
+  const col = colorOf(kind);
+  rrect(x + size * .07, y + size * .07, size * .86, size * .86, size * .13);
+  ctx.fillStyle = rgba(col, .13); ctx.fill(); ctx.strokeStyle = rgba(col, .62); ctx.lineWidth = Math.max(1.2, size * .06); ctx.stroke();
+}
+function eachCell(cells, f) { for (let r = 0; r < cells.length; r++) for (let c = 0; c < cells[r].length; c++) if (cells[r][c]) f(c, r); }
+function drawPieceMini(cx, cy, kind, s, alpha) {
   if (!kind) return;
   const cells = PIECES[kind].shapes[0];
+  let r0 = 9, r1 = -1, c0 = 9, c1 = -1;
+  eachCell(cells, (c, r) => { r0 = Math.min(r0, r); r1 = Math.max(r1, r); c0 = Math.min(c0, c); c1 = Math.max(c1, c); });
   ctx.globalAlpha = alpha == null ? 1 : alpha;
-  let minR = 99, maxR = -1, minC = 99, maxC = -1;
-  for (let r = 0; r < cells.length; r++) {
-    for (let c = 0; c < cells[r].length; c++) {
-      if (cells[r][c]) {
-        if (r < minR) minR = r; if (r > maxR) maxR = r;
-        if (c < minC) minC = c; if (c > maxC) maxC = c;
-      }
-    }
-  }
-  const offX = cx - (maxC - minC + 1) * scale / 2;
-  const offY = cy - (maxR - minR + 1) * scale / 2;
-  for (let r = 0; r < cells.length; r++) {
-    for (let c = 0; c < cells[r].length; c++) {
-      if (cells[r][c]) drawCell(offX + (c - minC) * scale, offY + (r - minR) * scale, scale, kind);
-    }
-  }
+  eachCell(cells, (c, r) => drawCell(cx + (c - (c0 + c1 + 1) / 2) * s, cy + (r - (r0 + r1 + 1) / 2) * s, s, kind));
   ctx.globalAlpha = 1;
 }
 
-function panelBox(p, label) {
-  ctx.fillStyle = 'rgba(10,12,28,0.85)';
-  rrect(p.x, p.y, p.w, p.h, 6);
-  ctx.fill();
-  ctx.strokeStyle = '#506080';
-  ctx.lineWidth = 1.5;
-  ctx.stroke();
-  if (label) {
-    ctx.fillStyle = '#8899bb';
-    font(L.B * 0.42, true);
-    ctx.textAlign = 'left';
-    ctx.fillText(label, p.x + 6, p.y + L.B * 0.52);
+// ===== 方塊人的臉 =====
+const X_SHAPE = [[0, 1, 0], [1, 1, 1], [0, 1, 0]];
+const FACE_AT = { T: [0, .5], L: [0, .5], J: [0, .5] };   // 臉畫在身體的哪裡（單位：格，從正中間算）
+function drawFoe(kind, cx, cy, s, mood, t, alpha = 1) {
+  const cells = kind === 'X' ? X_SHAPE : PIECES[kind].shapes[0];
+  let r0 = 9, r1 = -1, c0 = 9, c1 = -1;
+  eachCell(cells, (c, r) => { r0 = Math.min(r0, r); r1 = Math.max(r1, r); c0 = Math.min(c0, c); c1 = Math.max(c1, c); });
+  const bob = mood === 'dead' ? 0 : Math.sin(t * .004) * s * .06 + (mood === 'happy' ? -Math.abs(Math.sin(t * .012)) * s * .3 : 0), sh = mood === 'hurt' ? Math.sin(t * .09) * s * .07 : 0;
+  ctx.save(); ctx.globalAlpha = alpha; ctx.translate(cx + sh, cy + bob);
+  if (mood === 'dead') ctx.rotate(.18);
+  eachCell(cells, (c, r) => drawCell((c - (c0 + c1 + 1) / 2) * s, (r - (r0 + r1 + 1) / 2) * s, s + .5, kind));
+  const [ax, ay] = FACE_AT[kind] || [0, 0], x = ax * s, y = ay * s, gap = s * .34, er = s * .2;
+  const blink = mood === 'calm' && (t % 3400) < 130;
+  for (const d of [-1, 1]) {
+    const ex = x + d * gap, ey = y - s * .08;
+    if (mood === 'hurt' || mood === 'dead') {
+      ctx.strokeStyle = '#1a1420'; ctx.lineWidth = s * .09; ctx.beginPath(); ctx.moveTo(ex - er * .6, ey - er * .6); ctx.lineTo(ex + er * .6, ey + er * .6); ctx.moveTo(ex + er * .6, ey - er * .6); ctx.lineTo(ex - er * .6, ey + er * .6); ctx.stroke();
+    } else {
+      ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.ellipse(ex, ey, er, blink ? er * .12 : er * 1.1, 0, 0, 6.3); ctx.fill();
+      if (!blink) { ctx.fillStyle = kind === 'X' ? '#c0243a' : '#1a1420'; ctx.beginPath(); ctx.arc(ex + Math.sin(t * .0011) * er * .3, ey + (mood === 'worry' ? -er * .25 : er * .15), er * .55, 0, 6.3); ctx.fill(); }
+      if (mood === 'happy' || kind === 'X') { ctx.strokeStyle = '#1a1420'; ctx.lineWidth = s * .08; ctx.beginPath(); ctx.moveTo(ex - er * 1.1, ey - er * (d < 0 ? 1.5 : 1)); ctx.lineTo(ex + er * 1.1, ey - er * (d < 0 ? 1 : 1.5)); ctx.stroke(); }
+    }
   }
+  ctx.strokeStyle = '#1a1420'; ctx.lineWidth = s * .08; ctx.lineCap = 'round'; ctx.beginPath();
+  const my_ = y + s * .24;
+  if (mood === 'happy') { ctx.arc(x, my_ - s * .06, s * .17, .15, 2.99); }
+  else if (mood === 'worry') { ctx.arc(x, my_ + s * .14, s * .13, 3.5, 5.9); }
+  else if (mood === 'dead' || mood === 'hurt') { ctx.ellipse(x, my_ + s * .04, s * .08, s * .1, 0, 0, 6.3); }
+  else { ctx.moveTo(x - s * .11, my_); ctx.quadraticCurveTo(x, my_ + s * .08, x + s * .11, my_); }
+  ctx.stroke(); ctx.lineCap = 'butt';
+  if (mood === 'worry') { ctx.fillStyle = '#9fe0ff'; ctx.beginPath(); ctx.arc(x + gap + er * 1.7, y - s * .3 + (t % 900) / 900 * s * .3, s * .07, 0, 6.3); ctx.fill(); }
+  ctx.restore();
 }
 
-function drawHoldNext() {
-  const B = L.B;
-  panelBox(L.hold, 'HOLD');
-  panelBox(L.next, 'NEXT');
+// ===== 背景 =====
+// 每隔一段換一個地方：天色、遠山的樣子、飄的東西
+const THEMES = [
+  { sky: ['#050b1c', '#0d2c58', '#1d5d92'], glow: '#4db8ff', land: 'wave', drift: 'bubble' },   // 深海
+  { sky: ['#1a0a2c', '#5b1f52', '#d0644f'], glow: '#ff9f7a', land: 'hill', drift: 'bird' },      // 黃昏
+  { sky: ['#04130d', '#0d3d2a', '#2f7a4b'], glow: '#8ef0a0', land: 'tree', drift: 'fly' },       // 森林
+  { sky: ['#1c1030', '#7a3a3a', '#e09a52'], glow: '#ffd08a', land: 'dune', drift: 'dust' },      // 沙漠
+  { sky: ['#030914', '#072b3c', '#0f5a5c'], glow: '#5ff0d0', land: 'peak', drift: 'aurora' },    // 極光
+  { sky: ['#150406', '#4a1014', '#a8371c'], glow: '#ff7a4a', land: 'peak', drift: 'ember' },     // 火山
+  { sky: ['#06061a', '#1d1650', '#45308e'], glow: '#b7a4ff', land: 'city', drift: 'star' },      // 星空
+  { sky: ['#1c0a1e', '#6a2a58', '#d77fa6'], glow: '#ffc2df', land: 'hill', drift: 'petal' },     // 櫻花
+  { sky: ['#0a1424', '#23435f', '#6d95b3'], glow: '#e2f2ff', land: 'tree', drift: 'snow' },      // 雪夜
+  { sky: ['#140f04', '#4d3a0c', '#b58a22'], glow: '#ffe27a', land: 'city', drift: 'dust' },      // 黃金城
+  { sky: ['#0c0704', '#2c1a0c', '#4a2d15'], glow: '#d9a066', land: 'cave', drift: 'dust' },      // 泥土層
+  { sky: ['#08090d', '#1b2029', '#343b48'], glow: '#aab6cc', land: 'cave', drift: 'dust' },      // 岩石層
+  { sky: ['#04101a', '#0d3348', '#2d6d8c'], glow: '#a8ecff', land: 'cave', drift: 'snow' },      // 冰層
+  { sky: ['#140302', '#4a0f08', '#9c2f10'], glow: '#ff8a4a', land: 'cave', drift: 'ember' },     // 岩漿層
+  { sky: ['#0c0418', '#33125c', '#6a2fae'], glow: '#d8a8ff', land: 'cave', drift: 'star' },      // 水晶層
+];
+function themeFor() {
+  if (dig) return 10 + layerAt(dig.depth);
+  if (vs) return [7, 2, 0, 3, 8, 4, 9, 6][vs.i];
+  if (modeKey === 'sprint') return Math.floor(lines / 10) % 10;
+  if (modeKey === 'zen') return [4, 7, 8, 0, 2, 6, 1, 3][Math.floor(lines / 8) % 8];
+  return Math.floor((level - 1) / 2) % 10;
+}
+const skyCache = new Map();
+function skyFor(i) {
+  const w = Math.max(60, Math.round(CW / 1.5)), h = Math.max(60, Math.round(CH / 1.5)), key = i + ':' + w + 'x' + h;
+  let c = skyCache.get(key); if (c) return c;
+  if (skyCache.size > 6) skyCache.clear();
+  c = document.createElement('canvas'); c.width = w; c.height = h;
+  const g = c.getContext('2d'), T = THEMES[i];
+  let sd = 31 + i * 733; const rr = () => (sd = sd * 16807 % 2147483647) / 2147483647;
+  const gr = g.createLinearGradient(0, 0, 0, h);
+  gr.addColorStop(0, T.sky[0]); gr.addColorStop(.55, T.sky[1]); gr.addColorStop(1, T.sky[2]);
+  g.fillStyle = gr; g.fillRect(0, 0, w, h);
+  // 天上的光暈
+  const gx = w * (.2 + rr() * .6), gy = h * (T.land === 'cave' ? .9 : .55 + rr() * .2), q = g.createRadialGradient(gx, gy, 0, gx, gy, Math.max(w, h) * .55);
+  q.addColorStop(0, rgba(T.glow, .34)); q.addColorStop(1, rgba(T.glow, 0)); g.fillStyle = q; g.fillRect(0, 0, w, h);
+  if (T.land !== 'cave' && T.land !== 'wave') { const r = Math.min(w, h) * .07; g.fillStyle = rgba(T.glow, .5); g.beginPath(); g.arc(gx, gy - h * .12, r, 0, 6.3); g.fill(); }
+  for (let k = 0; k < 60; k++) { g.fillStyle = `rgba(255,255,255,${(.08 + rr() * .4).toFixed(2)})`; const s = .6 + rr() * 1.3; g.fillRect(rr() * w, rr() * h * .7, s, s); }
+  // 遠中近三層
+  for (let k = 0; k < 3; k++) {
+    const y0 = h * (.74 + k * .085), amp = h * (.1 - k * .018), col = shade(T.sky[k === 0 ? 1 : 0], k === 0 ? -6 : k === 1 ? 8 : -2), p1 = rr() * 6, p2 = rr() * 6;
+    g.fillStyle = col; g.beginPath(); g.moveTo(0, h);
+    if (T.land === 'wave') for (let x = 0; x <= w + 6; x += 6) g.lineTo(x, y0 + Math.sin(x / w * 9 + p1 + k) * amp * .16 + Math.sin(x / w * 26 + p2) * amp * .07);
+    else if (T.land === 'dune') for (let x = 0; x <= w + 6; x += 6) g.lineTo(x, y0 - Math.abs(Math.sin(x / w * 3.2 + p1)) ** .8 * amp * 1.3);
+    else if (T.land === 'hill') for (let x = 0; x <= w + 6; x += 6) g.lineTo(x, y0 - (Math.sin(x / w * 5 + p1) * .6 + Math.sin(x / w * 11 + p2) * .4) * amp * .8);
+    else if (T.land === 'peak') { let x = 0, up = true; g.lineTo(0, y0); while (x < w) { x += w * (.04 + rr() * .07); g.lineTo(x, up ? y0 - amp * (.7 + rr() * 1.3) : y0 - amp * rr() * .35); up = !up; } g.lineTo(w, y0); }
+    else if (T.land === 'tree') { const s = w * (.016 + k * .006); for (let x = 0; x <= w + s; x += s) { const hh = amp * (.6 + rr() * 1.1); g.lineTo(x, y0); g.lineTo(x + s / 2, y0 - hh); } g.lineTo(w, y0); }
+    else if (T.land === 'city') { let x = 0; while (x < w) { const bw = w * (.02 + rr() * .035), bh = amp * (.3 + rr() * 1.7); g.lineTo(x, y0 - bh); g.lineTo(x + bw, y0 - bh); x += bw; } }
+    else { let x = 0; g.lineTo(0, y0); while (x < w) { x += w * (.025 + rr() * .03); g.lineTo(x, y0 - amp * rr() * .9); } }
+    g.lineTo(w, h); g.closePath(); g.fill();
+    if (T.land === 'cave') {     // 洞頂垂下來的石頭
+      g.beginPath(); g.moveTo(0, 0); let x = 0; while (x < w) { const s = w * (.02 + rr() * .03); g.lineTo(x + s / 2, h * (.02 + rr() * (.16 - k * .04))); g.lineTo(x + s, h * .015); x += s; } g.lineTo(w, 0); g.closePath(); g.fill();
+    }
+    if (T.land === 'city' && k === 1) for (let m = 0; m < 60; m++) { g.fillStyle = rgba(T.glow, .5); g.fillRect(rr() * w, y0 - amp * .2 + rr() * h * .12, 1.6, 2.2); }
+  }
+  skyCache.set(key, c); return c;
+}
+const DRIFT = Array.from({ length: 46 }, () => ({ x: Math.random(), y: Math.random(), z: .35 + Math.random() * .65, p: Math.random() * 6.28 }));
+function drawDrift(kind, t, a) {
+  const s = t / 1000, big = Math.min(CW, CH) / 420;
+  if (kind === 'aurora') {
+    for (let k = 0; k < 3; k++) {
+      const y = CH * (.16 + k * .1), g = ctx.createLinearGradient(0, y - CH * .12, 0, y + CH * .16);
+      g.addColorStop(0, 'rgba(95,240,208,0)'); g.addColorStop(.5, `rgba(${95 + k * 50},${240 - k * 50},${208 + k * 20},${.13 * a})`); g.addColorStop(1, 'rgba(95,240,208,0)');
+      ctx.fillStyle = g; ctx.beginPath(); ctx.moveTo(0, y);
+      for (let x = 0; x <= CW + 20; x += 20) ctx.lineTo(x, y - CH * .09 + Math.sin(x / CW * 6 + s * .25 + k * 2) * CH * .05);
+      for (let x = CW + 20; x >= 0; x -= 20) ctx.lineTo(x, y + CH * .12 + Math.sin(x / CW * 5 + s * .2 + k) * CH * .05);
+      ctx.closePath(); ctx.fill();
+    }
+    kind = 'star';
+  }
+  DRIFT.forEach((d, i) => {
+    const r = big * d.z;
+    let x = d.x, y = d.y;
+    switch (kind) {
+      case 'snow':   x = (d.x + Math.sin(s * .5 + d.p) * .02 + 1) % 1; y = (d.y + s * .035 * d.z) % 1; ctx.globalAlpha = .75 * a * d.z; ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(x * CW, y * CH, 2.2 * r, 0, 6.3); ctx.fill(); break;
+      case 'petal':  x = (d.x + s * .018 * d.z + Math.sin(s * .8 + d.p) * .02 + 1) % 1; y = (d.y + s * .03 * d.z) % 1; ctx.globalAlpha = .8 * a * d.z; ctx.fillStyle = '#ffc6dd'; ctx.beginPath(); ctx.ellipse(x * CW, y * CH, 4.4 * r, 2.4 * r, s * d.z + d.p, 0, 6.3); ctx.fill(); break;
+      case 'ember':  y = 1 - (d.y + s * .05 * d.z) % 1; x = (d.x + Math.sin(s + d.p) * .012 + 1) % 1; ctx.globalAlpha = a * y * .9; ctx.fillStyle = i % 2 ? '#ffb347' : '#ff6a3c'; ctx.fillRect(x * CW, y * CH, 2.6 * r, 2.6 * r); break;
+      case 'bubble': y = 1 - (d.y + s * .03 * d.z) % 1; x = (d.x + Math.sin(s * .9 + d.p) * .01 + 1) % 1; ctx.globalAlpha = .4 * a; ctx.strokeStyle = '#bfe6ff'; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(x * CW, y * CH, 4.5 * r, 0, 6.3); ctx.stroke(); break;
+      case 'fly':    x = d.x + Math.sin(s * .4 + d.p) * .04; y = .4 + d.y * .55 + Math.cos(s * .5 + d.p * 2) * .03; ctx.globalAlpha = a * (.3 + .7 * Math.abs(Math.sin(s * 1.3 + d.p))); ctx.fillStyle = '#d8ff7a'; ctx.beginPath(); ctx.arc(x * CW, y * CH, 1.9 * r, 0, 6.3); ctx.fill(); break;
+      case 'dust':   x = (d.x + s * .02 * d.z) % 1; ctx.globalAlpha = .35 * a * d.z; ctx.fillStyle = '#ffe6bf'; ctx.fillRect(x * CW, (d.y + Math.sin(s * .6 + d.p) * .01) * CH, 2 * r, 2 * r); break;
+      case 'bird':   if (i > 8) return; x = (d.x + s * .02 * d.z) % 1.1; y = .1 + d.y * .3; { const w = 7 * r, f = Math.sin(s * 5 + d.p) * 3 * r; ctx.globalAlpha = .6 * a; ctx.strokeStyle = '#2a1030'; ctx.lineWidth = 1.6; ctx.beginPath(); ctx.moveTo(x * CW - w, y * CH - f); ctx.lineTo(x * CW, y * CH); ctx.lineTo(x * CW + w, y * CH - f); ctx.stroke(); } break;
+      default:       ctx.globalAlpha = a * d.z * (.25 + .6 * Math.abs(Math.sin(s * .7 * d.z + d.p))); ctx.fillStyle = '#e4ebff'; ctx.fillRect(x * CW, y * CH * .75, 2 * r, 2 * r);
+    }
+  });
+  ctx.globalAlpha = 1;
+}
+function drawBackground(t) {
+  const a = themeT, e = a * a * (3 - 2 * a);
+  ctx.drawImage(skyFor(e < 1 ? themeOld : themeNow), 0, 0, CW, CH);
+  if (e < 1) { ctx.globalAlpha = e; ctx.drawImage(skyFor(themeNow), 0, 0, CW, CH); ctx.globalAlpha = 1; drawDrift(THEMES[themeOld].drift, t, 1 - e); }
+  drawDrift(THEMES[themeNow].drift, t, e);
+}
+
+// ===== 場地 =====
+function drawField(t) {
+  const B = L.B, fx = L.fx, fy = L.fy, FW = COLS * B, FH = ROWS * B, T = THEMES[themeNow];
+  // 底板
+  panel(fx - 4, fy - 4, FW + 8, FH + 8, 9, 'rgba(5,7,17,.88)', rgba(T.glow, .55));
+  ctx.save();
+  ctx.beginPath(); ctx.rect(fx, fy, FW, FH); ctx.clip();
+  ctx.fillStyle = 'rgba(190,210,255,.10)';
+  for (let r = 1; r < ROWS; r++) for (let c = 1; c < COLS; c++) ctx.fillRect(fx + c * B - 1, fy + r * B - 1, 2, 2);
+  // 目前這塊正下方的欄位淡淡亮著
+  if (current && (state === 'playing' || state === 'paused') && !(vs && vs.fx.dark > 0)) {
+    const cols = new Set(); eachCell(current.cells, c => cols.add(current.x + c));
+    ctx.fillStyle = 'rgba(200,220,255,.035)'; for (const c of cols) ctx.fillRect(fx + c * B, fy, B, FH);
+  }
+  // 快滿了
+  if ((state === 'playing' || state === 'linefade') && stackTopRow() - HIDDEN < 4) {
+    ctx.globalAlpha = .16 + .1 * Math.sin(t * .008);
+    const g = ctx.createLinearGradient(0, fy, 0, fy + FH * .4); g.addColorStop(0, '#ff2040'); g.addColorStop(1, 'rgba(255,32,64,0)');
+    ctx.fillStyle = g; ctx.fillRect(fx, fy, FW, FH * .4); ctx.globalAlpha = 1;
+  }
+  // 直接到底的殘影
+  for (const tr of trails) {
+    const a = tr.life / .22 * .4, y1 = fy + (Math.max(tr.yFrom, HIDDEN) - HIDDEN) * B, y2 = fy + (tr.yTo - HIDDEN + 1) * B;
+    if (y2 <= y1) continue;
+    const g = ctx.createLinearGradient(0, y1, 0, y2), col = colorOf(tr.kind); g.addColorStop(0, rgba(col, 0)); g.addColorStop(1, rgba(col, a));
+    ctx.fillStyle = g; ctx.fillRect(fx + tr.col * B + B * .12, y1, B * .76, y2 - y1);
+  }
+  // 疊好的
+  const over = state === 'gameover' ? clamp((performance.now() - overAt) / 650, 0, 1) * (ROWS + 1) : 0;
+  for (let r = 0; r < TOTAL_ROWS; r++) {
+    const y = fy + (r - HIDDEN + rowOff[r]) * B;
+    if (y < fy - B || y > fy + FH) continue;
+    const gone = lineAnim && lineAnim.rows.includes(r), hurt = lineAnim && lineAnim.crack.includes(r);
+    for (let c = 0; c < COLS; c++) {
+      const k = board[r][c]; if (!k) continue;
+      const x = fx + c * B;
+      if (gone) {          // 從中間往兩邊消失
+        const q = clamp((lineAnim.t / lineAnim.dur - Math.abs(c - 4.5) / 4.5 * .45) / .5, 0, 1), s = B * (1 - q * q);
+        if (s > 1) { drawCell(x + (B - s) / 2, y + (B - s) / 2, s, k); ctx.globalAlpha = .85 * (1 - q); ctx.fillStyle = '#fff'; ctx.fillRect(x + (B - s) / 2, y + (B - s) / 2, s, s); ctx.globalAlpha = 1; }
+        continue;
+      }
+      drawCell(x, y, B, k);
+      if (k[0] === 't') { ctx.globalAlpha = .25 + .25 * Math.sin(t * .005 + c); ctx.fillStyle = '#fff6cf'; ctx.beginPath(); ctx.arc(x + B * .78, y + B * .2, B * .1, 0, 6.3); ctx.fill(); ctx.globalAlpha = 1; }
+      if (hurt) { ctx.globalAlpha = .7 * (1 - lineAnim.t / lineAnim.dur); ctx.fillStyle = '#fff'; ctx.fillRect(x, y, B, B); ctx.globalAlpha = 1; }
+      if (over && r - HIDDEN > ROWS - over) { ctx.fillStyle = 'rgba(20,22,34,.72)'; ctx.fillRect(x, y, B, B); }
+    }
+  }
+  for (const q of flashes) { ctx.globalAlpha = q.t / .16 * .65; ctx.fillStyle = '#fff'; ctx.fillRect(fx + q.c * B, fy + (q.r - HIDDEN) * B, B, B); }
+  ctx.globalAlpha = 1;
+  // 消行的一道光
+  if (lineAnim) {
+    const p = lineAnim.t / lineAnim.dur;
+    for (const r of lineAnim.rows) {
+      const y = fy + (r - HIDDEN + .5) * B, hh = B * (.5 + p * 1.1) * (1 - p), g = ctx.createLinearGradient(0, y - hh, 0, y + hh);
+      g.addColorStop(0, 'rgba(255,255,255,0)'); g.addColorStop(.5, `rgba(255,255,255,${.9 * (1 - p)})`); g.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = g; ctx.fillRect(fx, y - hh, FW, hh * 2);
+    }
+    if (lineAnim.n >= 4) { ctx.globalAlpha = .28 * (1 - p); ctx.fillStyle = '#8fe9ff'; ctx.fillRect(fx, fy, FW, FH); ctx.globalAlpha = 1; }
+  }
+  // 落點、目前這塊
+  if (current && (state === 'playing' || state === 'paused')) {
+    const cur = vs && vs.flip > 0 && !vs.flipped ? current : current;
+    if (settings.ghost && !(vs && vs.fx.curtain > 0)) { const gy = getGhostY(); if (gy > cur.y) eachCell(cur.cells, (c, r) => drawGhostCell(fx + (cur.x + c) * B, fy + (gy + r - HIDDEN) * B, B, cur.kind)); }
+    const lk = clamp(lockTimer / LOCK_DELAY, 0, 1), sy = Math.min(seen.y, cur.y);
+    eachCell(cur.cells, (c, r) => {
+      const x = fx + (seen.x + c) * B, y = fy + (sy + r - HIDDEN) * B;
+      drawCell(x, y, B, cur.kind);
+      if (lk > .05) { ctx.globalAlpha = lk * .3; ctx.fillStyle = '#fff'; ctx.fillRect(x, y, B, B); ctx.globalAlpha = 1; }
+      if (vs && vs.fx.freeze > 0) { ctx.strokeStyle = 'rgba(160,220,255,.9)'; ctx.lineWidth = 2; ctx.strokeRect(x + 2, y + 2, B - 4, B - 4); }
+    });
+  }
+  // 關燈：只剩方塊附近看得到
+  if (vs && vs.fx.dark > 0 && current) {
+    const x = fx + (seen.x + 1.5) * B, y = fy + (seen.y - HIDDEN + 1) * B, k = Math.min(1, (8 - vs.fx.dark) * 3, vs.fx.dark * 2);
+    const g = ctx.createRadialGradient(x, y, B * 1.6, x, y, B * 5); g.addColorStop(0, 'rgba(2,3,8,0)'); g.addColorStop(1, `rgba(2,3,8,${.985 * k})`);
+    ctx.fillStyle = g; ctx.fillRect(fx, fy, FW, FH);
+  }
+  ctx.restore();
+  // 對手要送過來的垃圾：左邊一條紅的
+  if (vs) drawQueue(vs.in, fx - 4 - B * .3, fy, B * .26, FH, B);
+}
+function drawQueue(list, x, y, w, h, b) {
+  let yy = y + h;
+  for (const g of list) for (let i = 0; i < g.n; i++) { if (yy - b < y) return; yy -= b; rrect(x, yy + 1, w, b - 2, w * .3); ctx.fillStyle = g.t >= .5 ? '#ff4d5e' : '#ffb04d'; ctx.fill(); }
+}
+
+// ===== 兩旁的面板 =====
+function label(s, x, y, px) { text(s, x, y, px, 'rgba(170,190,235,.85)', 'left', 600); }
+function drawHoldNext(t) {
+  const B = L.B, H = L.hold, N = L.next;
+  panel(H.x, H.y, H.w, H.h); panel(N.x, N.y, N.w, N.h);
+  const hide = vs && vs.fx.curtain > 0;
+  const show = N.w < 5 * B ? 3 : 5;
   if (L.wide) {
-    drawPieceMini(L.hold.x + L.hold.w / 2, L.hold.y + L.hold.h / 2 + B * 0.2, holdKind, B * 0.6, holdUsed ? 0.3 : 1);
-    for (let i = 0; i < 5; i++) {
-      drawPieceMini(L.next.x + L.next.w / 2, L.next.y + B * 1.6 + i * B * 2.45, nextQueue[i], B * 0.6, 1 - i * 0.12);
-    }
+    label('保留', H.x + B * .35, H.y + B * .75, B * .5); label('接下來', N.x + B * .35, N.y + B * .75, B * .5);
+    drawPieceMini(H.x + H.w / 2, H.y + H.h / 2 + B * .3, holdKind, B * .74, holdUsed ? .3 : 1);
+    for (let i = 0; i < 5 && !hide; i++) drawPieceMini(N.x + N.w / 2, N.y + B * (2.15 + i * 2.5), nextQueue[i], B * (i ? .62 : .78), 1 - i * .1);
   } else {
-    drawPieceMini(L.hold.x + L.hold.w / 2, L.hold.y + L.hold.h / 2 + B * 0.15, holdKind, B * 0.42, holdUsed ? 0.3 : 1);
-    for (let i = 0; i < 4; i++) {
-      drawPieceMini(L.next.x + B * 1.1 + i * B * 1.75, L.next.y + L.next.h / 2 + B * 0.15, nextQueue[i], B * 0.36, 1 - i * 0.15);
-    }
+    label('保留', H.x + 5, H.y + B * .48, B * .36); label('接下來', N.x + 5, N.y + B * .48, B * .36);
+    drawPieceMini(H.x + H.w / 2, H.y + H.h / 2 + B * .2, holdKind, B * .47, holdUsed ? .3 : 1);
+    const n = vs ? 2 : 4, w = N.w / n;
+    for (let i = 0; i < n && !hide; i++) drawPieceMini(N.x + w * (i + .5), N.y + N.h / 2 + B * .2, nextQueue[i], B * (i ? .38 : .46), 1 - i * .12);
+  }
+  if (hide) {              // 遮簾：拉下來的簾子
+    ctx.save(); rrect(N.x, N.y, N.w, N.h, 10); ctx.clip();
+    const w = Math.max(8, B * .6); for (let x = 0, i = 0; x < N.w; x += w, i++) { ctx.fillStyle = i % 2 ? '#2b54c7' : '#3f6ff2'; ctx.fillRect(N.x + x + Math.sin(t * .003 + i) * 1.5, N.y, w + 1, N.h); }
+    ctx.restore();
   }
 }
-
-function statLines() {
-  const mode = MODES[modeKey];
-  const timeStr = mode.timed ? fmtTime(Math.max(0, 120 - elapsed)) : fmtTime(elapsed);
-  const lineStr = modeKey === 'sprint' ? String(Math.max(0, 40 - lines)) : String(lines);
-  const lineLabel = modeKey === 'sprint' ? 'LEFT' : 'LINES';
-  const pps = elapsed > 0.5 ? (piecesPlaced / elapsed).toFixed(2) : '0.00';
-  return { timeStr, lineStr, lineLabel, pps };
+let shownScore = 0;
+// 每種玩法要看的數字：[名稱, 值, 顏色]，第一個最重要
+function stats() {
+  const bt = v => v > 0 ? fmt(v) : '—', sc = fmt(shownScore);
+  switch (modeKey) {
+    case 'sprint': return [['剩下', Math.max(0, 40 - lines) + ' 行', '#aaffc4'], ['時間', fmtTime(elapsed), '#ffe066'], ['最快', best.sprint === Infinity ? '—' : fmtTime(best.sprint), '#a9c8ff'], ['一秒幾塊', elapsed > .5 ? (piecesPlaced / elapsed).toFixed(2) : '0.00', '#88ddff']];
+    case 'ultra':  return [['分數', sc, '#ffffff'], ['剩下', fmtTime(Math.max(0, 120 - elapsed)), elapsed > 100 ? '#ff6677' : '#ffe066'], ['最高', bt(Math.max(best.ultra, score)), '#a9c8ff'], ['行數', lines, '#aaffc4'], ['等級', level, '#ffd98a']];
+    case 'zen':    return [['分數', sc, '#ffffff'], ['行數', lines, '#aaffc4'], ['時間', fmtTime(elapsed), '#ffe066']];
+    case 'versus': return [['送出', vs ? vs.sent + ' 行' : '', '#7fe3ff'], ['時間', fmtTime(elapsed), '#ffe066'], ['最快', vs && vsData.beat[vs.foe.id] ? fmtTime(vsData.beat[vs.foe.id]) : '—', '#a9c8ff']];
+    case 'dig':    return [['深度', (dig ? dig.depth : 0) + ' 公尺', '#ffd98a'], ['地震還有', (dig ? dig.quake : 0) + ' 塊', dig && dig.quake <= 3 ? '#ff6677' : '#ffe066'], ['最深', Math.max(best.dig, dig ? dig.depth : 0) + ' 公尺', '#a9c8ff'], ['寶物', treasureCount() + ' / 12', '#ffe27a']];
+    default:       return [['分數', sc, '#ffffff'], ['等級', level, '#ffd98a'], ['行數', lines, '#aaffc4'], ['最高', bt(Math.max(best.marathon, score)), '#a9c8ff'], ['時間', fmtTime(elapsed), '#ffe066']];
+  }
 }
-
-function drawHUD() {
-  const B = L.B, s = statLines();
+function drawHUD(t) {
+  const B = L.B, S = stats();
+  shownScore += (score - shownScore) * .18; if (Math.abs(score - shownScore) < 1) shownScore = score;
   if (L.wide) {
     const x = L.statX, w = L.statW;
     let y = L.statY;
-    const row = (label, val, color, big) => {
-      ctx.textAlign = 'left';
-      ctx.fillStyle = '#8899bb';
-      font(B * 0.42, true);
-      ctx.fillText(label, x, y);
-      ctx.fillStyle = color;
-      font(B * (big ? 0.8 : 0.62), true);
-      ctx.textAlign = 'right';
-      ctx.fillText(val, x + w, y + B * (big ? 0.95 : 0.78));
-      y += B * (big ? 1.65 : 1.45);
-    };
-    row('SCORE', String(score).padStart(7, '0'), '#ffffff', true);
-    row('BEST', modeKey === 'sprint'
-      ? (best.sprint === Infinity ? '--' : fmtTime(best.sprint))
-      : String(Math.max(best[modeKey], score)).padStart(7, '0'), '#aaccff', false);
-    row('TIME', s.timeStr, MODES[modeKey].timed && elapsed > 100 ? '#ff6677' : '#ffe066', false);
-    row('LEVEL', String(level), '#ffe066', false);
-    row(s.lineLabel, s.lineStr, '#aaffaa', false);
-    row('PPS', s.pps, '#88ddff', false);
-    if (combo >= 1) row('COMBO', '×' + (combo + 1), '#ff8855', false);
-    if (lastClearWasHard) {
-      ctx.fillStyle = '#ff66aa';
-      font(B * 0.42, true);
-      ctx.textAlign = 'left';
-      ctx.fillText('B2B READY', x, y);
-      y += B * 0.8;
-    }
-    ctx.fillStyle = '#556';
-    font(B * 0.38, false);
-    ctx.textAlign = 'left';
-    ctx.fillText((settings.music ? '♪' : '·') + ' M  ' + (settings.sfx ? '♬' : '·') + ' S', x, CH - B * 0.5);
+    const hh = S.length * B * 1.62 + B * .55 + (vs ? B * 3.1 : 0);
+    panel(x, y, w, hh);
+    y += B * .35;
+    S.forEach(([name, val, col], i) => {
+      label(name, x + B * .4, y + B * .5, B * .45);
+      text(String(val), x + w - B * .4, y + B * 1.2, B * (i ? .72 : .92), col, 'right', 800, w - B * .8);
+      y += B * 1.62;
+    });
+    if (vs) drawTrickBox(x + B * .4, y + B * .1, w - B * .8, t);
+    if (lastClearWasHard && !vs) text('連發準備好了', x + w / 2, y + B * .95, B * .46, '#ff8fc0', 'center', 700, w - 8);
   } else {
-    // 直式頂部兩行：分數 / 時間+等級+行數
-    const fx = L.fx, FW = COLS * B;
-    ctx.textAlign = 'center';
-    ctx.fillStyle = '#fff';
-    font(B * 0.7, true);
-    ctx.fillText(String(score).padStart(7, '0'), fx + FW / 2, B * 0.62);
-    ctx.textAlign = 'left';
-    ctx.fillStyle = '#ffe066';
-    font(B * 0.45, true);
-    ctx.fillText(s.timeStr, fx, B * 1.25);
-    ctx.textAlign = 'right';
-    ctx.fillStyle = lastClearWasHard ? '#ff66aa' : '#aaffaa';
-    font(B * 0.45, true);
-    ctx.fillText((lastClearWasHard ? 'B2B · ' : '') + 'LV' + level + ' · ' + s.lineLabel + ' ' + s.lineStr, fx + FW, B * 1.25);
+    const fx = L.fx, FW = COLS * B, y0 = L.headY;
+    if (vs) {
+      text(vs.foe.name, fx + B * .1, y0 - B * .12, B * .62, '#fff', 'left', 800);
+      text(fmtTime(elapsed), fx + B * 2.1, y0 - B * .14, B * .46, '#ffe066', 'left', 700);
+      if (!TOUCH && vs.trick) text(`招（F）：${TRICKS[vs.trick].name} ${vs.gauge}/${TRICK_NEED}`, fx + B * 4.2, y0 - B * .14, B * .4, vs.gauge >= TRICK_NEED ? '#ffe27a' : '#9fb0d8', 'left', 700);
+    } else {
+      const [[n0, v0, c0], ...rest] = S;
+      text(String(v0), fx, y0 - B * .08, B * .88, c0, 'left', 800, FW * .41);
+      const a = rest.slice(0, 2), x1 = fx + FW * .45, w1 = FW * .18;
+      a.forEach(([n, v, c], i) => { label(n, x1 + i * (w1 + B * .1), y0 - B * .72, B * .34); text(String(v), x1 + i * (w1 + B * .1), y0 - B * .1, B * .52, c, 'left', 800, w1); });
+    }
   }
 }
+// 我的招：集滿就能放
+function drawTrickBox(x, y, w, t) {
+  const B = L.B, full = vs.gauge >= TRICK_NEED, has = !!vs.trick;
+  label(has ? '你的招' : '還沒學到招', x, y + B * .45, B * .45);
+  if (!has) { text('打贏就學走他的', x, y + B * 1.15, B * .42, '#8fa0c8', 'left', 600, w); return; }
+  text(TRICKS[vs.trick].name, x, y + B * 1.25, B * .75, full ? '#ffe27a' : '#cdd8ff', 'left', 800);
+  if (full) text(TOUCH ? '可以放了' : '按 F', x + w, y + B * 1.2, B * .5, Math.sin(t * .01) > 0 ? '#ffe27a' : '#fff', 'right', 800);
+  for (let i = 0; i < TRICK_NEED; i++) { rrect(x + i * (w / TRICK_NEED), y + B * 1.65, w / TRICK_NEED - 2, B * .32, 2); ctx.fillStyle = i < vs.gauge ? (full ? '#ffd24a' : '#6fb4ff') : 'rgba(255,255,255,.12)'; ctx.fill(); }
+}
+// 對手那邊
+function drawFoePanel(t) {
+  const F = L.foe, v = vs, B = L.B, b = F.b, sh = v.shake > 0 ? Math.sin(t * .1) * v.shake * 10 : 0;
+  ctx.save(); ctx.translate(sh, 0);
+  if (L.wide) {
+    panel(F.x, F.y, F.w, F.by - F.y - B * .25);
+    drawFoe(v.foe.kind, F.cx, F.cy, F.fs, v.mood, t);
+    text(v.foe.name, F.x + F.w * .52, F.y + B * 1.15, B * .85, '#fff', 'left', 800);
+    label('招：' + TRICKS[v.foe.trick].name, F.x + F.w * .52, F.y + B * 1.95, B * .5);
+    const n = v.foe.every, gw = F.w * .42; for (let i = 0; i < n; i++) { rrect(F.x + F.w * .52 + i * gw / n, F.y + B * 2.3, gw / n - 2, B * .28, 2); ctx.fillStyle = i < v.foeGauge ? '#ff6b6b' : 'rgba(255,255,255,.13)'; ctx.fill(); }
+    if (v.sayT > 0) text('「' + v.say + '」', F.x + F.w / 2, F.by - B * .62, B * .48, '#ffe9b8', 'center', 600, F.w - 12);
+  } else {
+    drawFoe(v.foe.kind, F.cx, F.cy, F.fs, v.mood, t);
+    const n = v.foe.every, gw = B * 1.5; for (let i = 0; i < n; i++) { ctx.fillStyle = i < v.foeGauge ? '#ff6b6b' : 'rgba(255,255,255,.18)'; ctx.fillRect(F.cx - gw / 2 + i * gw / n, F.cy + B * .72, gw / n - 1, 3); }
+  }
+  panel(F.bx - 3, F.by - 3, COLS * b + 6, ROWS * b + 6, 5, 'rgba(5,7,17,.88)', 'rgba(255,130,130,.5)');
+  ctx.save(); ctx.beginPath(); ctx.rect(F.bx, F.by, COLS * b, ROWS * b); ctx.clip();
+  for (let r = 0; r < TOTAL_ROWS; r++) for (let c = 0; c < COLS; c++) if (v.bd[r][c]) drawCell(F.bx + c * b, F.by + (r - HIDDEN + v.off[r]) * b, b, v.bd[r][c]);
+  if (v.cur) eachCell(PIECES[v.cur.kind].shapes[v.cur.rot], (c, r) => drawCell(F.bx + (v.cur.x + c) * b, F.by + (v.cur.y + r - HIDDEN) * b, b, v.cur.kind));
+  if (v.flash > 0) { ctx.globalAlpha = v.flash * 2; ctx.fillStyle = '#fff'; ctx.fillRect(F.bx, F.by, COLS * b, ROWS * b); ctx.globalAlpha = 1; }
+  if (v.over === 'win') { ctx.fillStyle = 'rgba(10,12,24,.6)'; ctx.fillRect(F.bx, F.by, COLS * b, ROWS * b); }
+  ctx.restore();
+  drawQueue(v.out, F.bx + COLS * b + 4, F.by, Math.max(3, b * .35), ROWS * b, b);
+  ctx.restore();
+}
+// 放招：一條斜的光帶從旁邊切進來
+function drawCut(t) {
+  const c = vs.cut, B = L.B, mine = c.who === 'me', k = clamp(c.t / .18, 0, 1) * clamp((1.3 - c.t) / .25, 0, 1), h = B * 4.2, y = L.fy + ROWS * B * .3;
+  ctx.save(); ctx.globalAlpha = k;
+  ctx.translate(CW / 2, y); ctx.rotate(-.07);
+  const g = ctx.createLinearGradient(-CW / 2, 0, CW / 2, 0), col = mine ? '#2a6bff' : '#c22a44';
+  g.addColorStop(0, rgba(col, mine ? .95 : .1)); g.addColorStop(1, rgba(col, mine ? .1 : .95));
+  ctx.fillStyle = g; ctx.fillRect(-CW, -h / 2 * k, CW * 2, h * k);
+  ctx.fillStyle = 'rgba(255,255,255,.8)'; ctx.fillRect(-CW, -h / 2 * k, CW * 2, 2); ctx.fillRect(-CW, h / 2 * k - 2, CW * 2, 2);
+  const slide = (1 - clamp(c.t / .3, 0, 1)) * CW * .4 * (mine ? -1 : 1);
+  if (!mine) drawFoe(vs.foe.kind, slide + Math.min(CW * .26, B * 6), 0, B * 1.1, 'happy', t);
+  text(TRICKS[c.id].name, slide * .6 - (mine ? 0 : Math.min(CW * .1, B * 2.5)), B * .25, B * 1.9, '#fff', 'center', 900);
+  text(mine ? TRICKS[c.id].desc : vs.foe.name + '放招！', slide * .6 - (mine ? 0 : Math.min(CW * .1, B * 2.5)), B * 1.35, B * .62, '#ffe9b8', 'center', 700, CW * .8);
+  ctx.restore();
+}
 
-function drawButtons() {
+// ===== 觸控按鈕 =====
+function arrowIcon(cx, cy, r, dir) {       // 旋轉箭頭
+  ctx.lineWidth = r * .28; ctx.strokeStyle = ctx.fillStyle = '#e6edff'; ctx.lineCap = 'round';
+  const a0 = dir > 0 ? -2.6 : -.55, a1 = dir > 0 ? 1.9 : 3.65 - 2 * Math.PI + .05;
+  ctx.beginPath(); ctx.arc(cx, cy, r, a0, dir > 0 ? 1.6 : a0 - 4.2, dir < 0); ctx.stroke(); ctx.lineCap = 'butt';
+  const a = dir > 0 ? 1.6 : a0 - 4.2, x = cx + Math.cos(a) * r, y = cy + Math.sin(a) * r, ta = a + dir * Math.PI / 2, s = r * .62;
+  ctx.beginPath(); ctx.moveTo(x + Math.cos(ta) * s, y + Math.sin(ta) * s); ctx.lineTo(x + Math.cos(ta + 2.3) * s, y + Math.sin(ta + 2.3) * s); ctx.lineTo(x + Math.cos(ta - 2.3) * s, y + Math.sin(ta - 2.3) * s); ctx.closePath(); ctx.fill();
+}
+function drawButtons(t) {
   for (const b of L.buttons) {
-    ctx.fillStyle = 'rgba(40,50,90,0.55)';
-    rrect(b.x, b.y, b.w, b.h, 10);
-    ctx.fill();
-    ctx.strokeStyle = '#506080';
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
-    ctx.fillStyle = '#cdd8ff';
-    font(b.label.length > 2 ? L.B * 0.55 : L.B * 0.95, true);
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(b.label, b.x + b.w / 2, b.y + b.h / 2 + 1);
-    ctx.textBaseline = 'alphabetic';
+    if (b.id === 'trick' && !(vs && vs.trick)) continue;
+    const hot = zone(b.id, b.x, b.y, b.w, b.h), down = uiDown.id === b.id && performance.now() - uiDown.t < 130, cx = b.x + b.w / 2, cy = b.y + b.h / 2, m = Math.min(b.w, b.h);
+    const full = b.id === 'trick' && vs.gauge >= TRICK_NEED;
+    if (b.id === 'pause') { ctx.globalAlpha = hot ? 1 : .7; ctx.fillStyle = '#cfdcff'; ctx.fillRect(cx - m * .2, cy - m * .24, m * .13, m * .48); ctx.fillRect(cx + m * .07, cy - m * .24, m * .13, m * .48); ctx.globalAlpha = 1; continue; }
+    panel(b.x, b.y, b.w, b.h, m * .24, down ? 'rgba(120,160,255,.5)' : full ? `rgba(255,200,60,${.45 + .25 * Math.sin(t * .012)})` : 'rgba(24,32,66,.72)', full ? '#ffe27a' : 'rgba(150,180,240,.35)');
+    if (b.id === 'cw') arrowIcon(cx, cy, m * .22, 1);
+    else if (b.id === 'ccw') arrowIcon(cx, cy, m * .22, -1);
+    else if (b.id === 'drop') { const s = m * .24; ctx.fillStyle = '#e6edff'; ctx.beginPath(); ctx.moveTo(cx, cy + s); ctx.lineTo(cx - s, cy); ctx.lineTo(cx - s * .4, cy); ctx.lineTo(cx - s * .4, cy - s); ctx.lineTo(cx + s * .4, cy - s); ctx.lineTo(cx + s * .4, cy); ctx.lineTo(cx + s, cy); ctx.closePath(); ctx.fill(); ctx.fillRect(cx - s, cy + s * 1.15, s * 2, Math.max(2, s * .22)); }
+    else {
+      ctx.textBaseline = 'middle';
+      text(b.id === 'hold' ? '保留' : TRICKS[vs.trick].name, cx, cy + (b.id === 'trick' ? -m * .08 : 1), m * .3, full ? '#fff' : '#e6edff', 'center', 800, b.w - 8);
+      ctx.textBaseline = 'alphabetic';
+      if (b.id === 'trick') { ctx.fillStyle = 'rgba(255,255,255,.18)'; ctx.fillRect(b.x + b.w * .14, b.y + b.h * .76, b.w * .72, 5); ctx.fillStyle = full ? '#fff' : '#6fb4ff'; ctx.fillRect(b.x + b.w * .14, b.y + b.h * .76, b.w * .72 * vs.gauge / TRICK_NEED, 5); }
+    }
   }
 }
 
+// ===== 特效層 =====
 function drawParticles() {
   for (const p of particles) {
-    ctx.fillStyle = p.color;
-    ctx.globalAlpha = Math.min(1, p.life * 2);
-    ctx.fillRect(p.x - 2, p.y - 2, 4, 4);
+    ctx.globalAlpha = Math.min(1, p.life / p.max * 1.6); ctx.fillStyle = p.color;
+    ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.r); ctx.fillRect(-p.s / 2, -p.s / 2, p.s, p.s); ctx.restore();
   }
   ctx.globalAlpha = 1;
+  for (const o of orbs) {
+    const k = clamp(o.t / o.dur, 0, 1), x = o.x0 + (o.x1 - o.x0) * k, y = o.y0 + (o.y1 - o.y0) * k - Math.sin(k * 3.14) * CH * .08, r = L.B * (.3 + Math.min(6, o.n) * .07);
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r * 2.2); g.addColorStop(0, '#fff'); g.addColorStop(.35, o.color); g.addColorStop(1, rgba(o.color, 0));
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, r * 2.2, 0, 6.3); ctx.fill();
+    ctx.textBaseline = 'middle'; text(String(o.n), x, y, r * 1.5, '#10182e', 'center', 900); ctx.textBaseline = 'alphabetic';
+  }
 }
-
 function drawPopups() {
-  const B = L.B;
-  ctx.textAlign = 'center';
-  for (const p of popups) {
-    ctx.globalAlpha = Math.min(1, p.life);
-    ctx.fillStyle = '#ffff66';
-    font(B * 0.65, true);
-    const y = L.fy + ROWS * B / 2 - B + (1.5 - p.life) * B;
-    ctx.fillText(p.text, L.fx + COLS * B / 2, y);
-    if (p.points) {
-      ctx.fillStyle = '#fff';
-      font(B * 0.5, true);
-      ctx.fillText('+' + p.points, L.fx + COLS * B / 2, y + B * 0.7);
-    }
+  const B = L.B, cx = L.fx + COLS * B / 2;
+  let y = L.fy + ROWS * B * .3;
+  for (const p of popups.slice(-3)) {
+    const age = p.max - p.life, k = age < .12 ? 1.5 - age / .12 * .5 : 1, px = B * (p.big ? 1.2 : .82) * k;
+    ctx.globalAlpha = clamp(p.life / .4, 0, 1) * (p.big ? 1 : .88); ctx.lineJoin = 'round';
+    if (p.icon != null) { paintIcon(ctx, p.icon, cx - B * 1.3, y - B * 3.4, B * 2.6); }
+    font(px, 900); const m = ctx.measureText(p.text).width, q = Math.min(1, (COLS * B - 8) / (m || 1)); font(px * q, 900);
+    ctx.textAlign = 'center'; ctx.lineWidth = px * .22; ctx.strokeStyle = 'rgba(6,8,20,.85)'; ctx.strokeText(p.text, cx, y); ctx.fillStyle = p.color; ctx.fillText(p.text, cx, y);
+    if (p.points) { font(B * .6, 800); ctx.lineWidth = B * .14; ctx.strokeText('+' + fmt(p.points), cx, y + B * .85); ctx.fillStyle = '#fff'; ctx.fillText('+' + fmt(p.points), cx, y + B * .85); }
+    y += B * (p.points ? 2.2 : 1.6);
   }
   ctx.globalAlpha = 1;
 }
+// 中招的狀態：場地左上角的小標
+function drawFxChips() {
+  const B = L.B, f = vs.fx, list = [];
+  if (f.press > 0) list.push(['重壓 ' + Math.ceil(f.press), '#ffb04d']);
+  if (f.freeze > 0) list.push(['不能轉 ×' + f.freeze, '#8fd8ff']);
+  if (f.curtain > 0) list.push(['遮簾 ' + Math.ceil(f.curtain), '#8fa8ff']);
+  if (f.dark > 0) list.push(['關燈 ' + Math.ceil(f.dark), '#c9b8ff']);
+  let y = L.fy + B * .3;
+  for (const [s, c] of list) { panel(L.fx + B * .3, y, B * 2.9, B * .95, B * .3, 'rgba(8,10,24,.8)', c); text(s, L.fx + B * 1.75, y + B * .66, B * .52, c, 'center', 800, B * 2.7); y += B * 1.1; }
+}
+// 開局：對戰先秀對手，再倒數
+function drawReady(t) {
+  const B = L.B, cx = L.fx + COLS * B / 2, cy = L.fy + ROWS * B * .42, n = Math.ceil(ready / .5), k = 1 - (ready / .5 - Math.floor(ready / .5 - 1e-6));
+  if (vs && ready > 1.5) {
+    panel(L.fx + B * .5, cy - B * 4.6, B * 9, B * 7.4, B * .5, 'rgba(8,11,26,.92)', PIECES[vs.foe.kind] ? colorOf(vs.foe.kind) : '#8a7fb0');
+    drawFoe(vs.foe.kind, cx, cy - B * 1.9, B * 1.15, 'calm', t);
+    text(vs.foe.name, cx, cy + B * .9, B * 1.1, '#fff', 'center', 900);
+    text('「' + vs.foe.hi + '」', cx, cy + B * 2, B * .56, '#ffe9b8', 'center', 600, B * 8.4);
+    return;
+  }
+  ctx.globalAlpha = clamp(1.3 - k, 0, 1); ctx.textBaseline = 'middle';
+  font(B * (3.4 + k * .8), 900); ctx.textAlign = 'center'; ctx.lineWidth = B * .3; ctx.strokeStyle = 'rgba(6,8,20,.85)'; ctx.strokeText(String(n), cx, cy); ctx.fillStyle = '#fff'; ctx.fillText(String(n), cx, cy);
+  ctx.textBaseline = 'alphabetic'; ctx.globalAlpha = 1;
+}
 
-// ===== 選單與結算 =====
-const TOUCH = ('ontouchstart' in window) || (navigator.maxTouchPoints > 0);
-
+// ===== 選單 =====
+let menuCols = 1;
+const LOGO = { B: ['1110', '1001', '1110', '1001', '1110'], L: ['1000', '1000', '1000', '1000', '1111'], O: ['0110', '1001', '1001', '1001', '0110'], C: ['0111', '1000', '1000', '1000', '0111'], K: ['1001', '1010', '1100', '1010', '1001'], S: ['0111', '1000', '0110', '0001', '1110'] };
+let menuAt = 0;
+function drawLogo(cx, y, s, t) {
+  if (!menuAt) menuAt = t;
+  let x = cx - 14.5 * s;
+  [...'BLOCKS'].forEach((ch, i) => {
+    const k = clamp((t - menuAt) / 420 - i * .22, 0, 1), e = 1 - (1 - k) ** 3, by = Math.sin(t * .0016 + i * .7) * s * .12;
+    if (k > 0) { ctx.globalAlpha = k; LOGO[ch].forEach((row, r) => { for (let c = 0; c < 4; c++) if (row[c] === '1') drawCell(x + c * s, y + r * s - (1 - e) * s * 9 + by, s + .4, 'IOTSZL'[i]); }); ctx.globalAlpha = 1; }
+    x += 5 * s;
+  });
+}
+function drawDemo() {
+  if (!demo) return;
+  const port = CW <= CH * .92, B = port ? CW / COLS : CH / ROWS, x0 = port ? 0 : CW / 2 - 5 * B, y0 = CH - ROWS * B;
+  ctx.globalAlpha = .13;
+  for (let r = HIDDEN; r < TOTAL_ROWS; r++) for (let c = 0; c < COLS; c++) if (demo.bd[r][c]) drawCell(x0 + c * B, y0 + (r - HIDDEN) * B, B, demo.bd[r][c]);
+  const q = demo.cur; if (q) eachCell(PIECES[q.kind].shapes[q.rot], (c, r) => drawCell(x0 + (q.x + c) * B, y0 + (q.yy + r - HIDDEN) * B, B, q.kind));
+  ctx.globalAlpha = 1;
+}
+function recOf(m) {
+  if (m === 'sprint') return best.sprint === Infinity ? '' : '最快 ' + fmtTime(best.sprint);
+  if (m === 'versus') return '打贏 ' + FOES.filter(f => vsData.beat[f.id]).length + ' / ' + FOES.length;
+  if (m === 'dig') return best.dig ? '最深 ' + best.dig + ' 公尺' : '';
+  return best[m] > 0 ? '最高 ' + fmt(best[m]) : '';
+}
+function drawModeCard(m, x, y, w, h, sel, t) {
+  const M = MODES[m], hot = zone('mode:' + m, x, y, w, h) || sel, col = PIECES[M.icon].color;
+  panel(x, y, w, h, 13, hot ? rgba(shade(col, -120), .86) : 'rgba(11,15,34,.8)', hot ? col : 'rgba(150,180,240,.24)');
+  const ib = Math.min(h - 10, 84), ix = x + 10 + ib / 2, iy = y + h / 2;
+  if (m === 'versus') drawFoe(FOES[foeTop()].kind, ix, iy, ib * .27, hot ? 'happy' : 'calm', t);
+  else if (m === 'dig') paintIcon(ctx, 1, ix - ib * .33, iy - ib * .33, ib * .66);
+  else drawPieceMini(ix, iy, M.icon, ib * .24);
+  const tx = x + ib + 20, p1 = clamp(Math.min(h * .28, w * .085), 15, 30), p2 = clamp(Math.min(h * .17, w * .05), 11, 18), right = x + w - 14, rec = recOf(m);
+  text(M.zh, tx, y + h * .46, p1, '#fff', 'left', 800);
+  const mw = ctx.measureText(M.zh).width;
+  font(p2, 700); const rw = rec ? Math.min(w * .34, ctx.measureText(rec).width) : 0; font(p2 * .86, 700);
+  if (tx + mw + 8 + ctx.measureText(M.name).width < right - rw - 8) text(M.name, tx + mw + 8, y + h * .455, p2 * .86, rgba(col, .95), 'left', 700);
+  const apart = tx + mw + 10 < right - rw;       // 卡片太窄放不下紀錄，就放在第二行
+  text(rec && !apart ? rec : M.desc, tx, y + h * .79, p2, rec && !apart ? '#ffe27a' : 'rgba(196,210,244,.88)', 'left', 500, right - tx);
+  if (rec && apart) text(rec, right, y + h * .46, p2, '#ffe27a', 'right', 700, w * .34);
+}
+// 底下一排小設定
+function drawChips(cx, y, w, t) {
+  const list = [['set:music', '音樂', settings.music], ['set:sfx', '音效', settings.sfx], ['set:ghost', '落點', settings.ghost], ['set:feel', '手感　' + FEELS[settings.feel].name, true]];
+  if (state === 'menu') list.push(['album', `寶物　${treasureCount()}/12`, true]);
+  const gap = 7, cw = Math.min(104, (w - gap * (list.length - 1)) / list.length), x0 = cx - (cw * list.length + gap * (list.length - 1)) / 2;
+  list.forEach(([id, s, on], i) => {
+    const x = x0 + i * (cw + gap), hot = zone(id, x, y, cw, 36);
+    panel(x, y, cw, 36, 11, hot ? 'rgba(88,120,200,.4)' : on ? 'rgba(30,40,84,.8)' : 'rgba(14,17,32,.8)', on ? 'rgba(150,185,255,.4)' : 'rgba(120,130,160,.2)');
+    ctx.textBaseline = 'middle'; text(id === 'set:music' || id === 'set:sfx' || id === 'set:ghost' ? s + (on ? '　開' : '　關') : s, x + cw / 2, y + 19, 13, on ? '#dfe8ff' : '#6f7a9c', 'center', 600, cw - 8); ctx.textBaseline = 'alphabetic';
+  });
+}
 function drawMenu(t) {
-  menuRects = [];
   drawBackground(t);
-  const titleY = CH * 0.16;
-  ctx.textAlign = 'center';
-  const g = ctx.createLinearGradient(0, titleY - 60, 0, titleY);
-  g.addColorStop(0, '#7fd0ff'); g.addColorStop(1, '#3a5aff');
-  ctx.fillStyle = g;
-  font(Math.min(CW * 0.16, 84), true);
-  ctx.shadowColor = '#3a5aff'; ctx.shadowBlur = 24;
-  ctx.fillText('BLOCKS', CW / 2, titleY);
-  ctx.shadowBlur = 0;
-  ctx.fillStyle = '#8899bb';
-  font(Math.min(CW * 0.026, 15), false);
-  ctx.fillText('PRO EDITION — SRS · 7-BAG · T-SPIN · B2B · PERFECT CLEAR', CW / 2, titleY + 28);
+  drawDemo();
+  const port = CW <= CH * .92, short = CH < 480, cols = port ? 1 : short ? 3 : 2, rows = MODE_LIST.length / cols;
+  menuCols = cols;
+  const ls = Math.min(CW * (port ? .84 : .42) / 29, CH * (short ? .032 : .036)), top = safe.t + Math.max(14, CH * (port ? .05 : .075));
+  drawLogo(CW / 2, top, ls, t);
+  const gap = port ? 9 : 13, foot = safe.b + (short ? 54 : port ? 92 : 108), gw = port ? Math.min(CW * .93, 470) : short ? Math.min(CW * .95, 860) : Math.min(CW * .8, 1040);
+  const y0 = top + ls * 5 + Math.max(16, CH * .045), cw = (gw - gap * (cols - 1)) / cols, ch = clamp((CH - foot - y0) / rows - gap, 42, port ? 82 : 136), x0 = (CW - gw) / 2;
+  MODE_LIST.forEach((m, i) => drawModeCard(m, x0 + (i % cols) * (cw + gap), y0 + Math.floor(i / cols) * (ch + gap), cw, ch, !TOUCH && i === menuSel, t));
+  drawChips(CW / 2, CH - foot + (short ? 8 : 16), Math.min(CW * .95, 620), t);
+  if (!short) text(TOUCH ? '左右滑＝移動　點一下＝旋轉　往下甩＝到底　往上滑＝保留' : '方向鍵選玩法，Enter 開始　M 音樂　S 音效　G 落點', CW / 2, CH - safe.b - (port ? 16 : 26), clamp(CW * .031, 11, 14), 'rgba(170,185,225,.75)', 'center', 500, CW - 20);
+}
 
-  const colW = Math.min(CW * 0.88, 440);
-  const x0 = (CW - colW) / 2;
-  const rowH = Math.min(CH * 0.092, 64);
-  let y = CH * 0.27;
-  for (let i = 0; i < MODE_LIST.length; i++) {
-    const mk = MODE_LIST[i], m = MODES[mk];
-    const sel = i === menuSel;
-    const h = rowH - 8;
-    ctx.fillStyle = sel ? 'rgba(58,90,255,0.25)' : 'rgba(20,24,48,0.7)';
-    rrect(x0, y, colW, h, 8);
-    ctx.fill();
-    ctx.strokeStyle = sel ? '#7fd0ff' : '#384060';
-    ctx.lineWidth = sel ? 2 : 1;
-    ctx.stroke();
-    ctx.textAlign = 'left';
-    ctx.fillStyle = sel ? '#ffffff' : '#aab4d4';
-    font(Math.min(h * 0.34, 19), true);
-    ctx.fillText(m.name, x0 + 14, y + h * 0.42);
-    ctx.fillStyle = '#7788aa';
-    font(Math.min(h * 0.24, 13), false);
-    ctx.fillText(m.desc, x0 + 14, y + h * 0.78);
-    ctx.textAlign = 'right';
-    ctx.fillStyle = '#ffe066';
-    font(Math.min(h * 0.26, 14), true);
-    const bs = mk === 'sprint'
-      ? (best.sprint === Infinity ? '--' : fmtTime(best.sprint))
-      : (best[mk] > 0 ? String(best[mk]) : '--');
-    ctx.fillText('BEST ' + bs, x0 + colW - 14, y + h * 0.58);
-    menuRects.push({ x: x0, y, w: colW, h, idx: i });
-    y += rowH;
-  }
-
-  const bw = Math.min(CW * 0.6, 220), bh = Math.min(CH * 0.075, 52);
-  const bx = (CW - bw) / 2, by = y + 8;
-  const pulse = 0.7 + 0.3 * Math.sin(t * 0.004);
-  ctx.fillStyle = 'rgba(58,90,255,' + (0.35 * pulse).toFixed(3) + ')';
-  rrect(bx, by, bw, bh, 12);
-  ctx.fill();
-  ctx.strokeStyle = '#7fd0ff';
-  ctx.lineWidth = 2;
-  ctx.stroke();
-  ctx.fillStyle = '#fff';
-  font(bh * 0.42, true);
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText('START', bx + bw / 2, by + bh / 2 + 1);
-  ctx.textBaseline = 'alphabetic';
-  menuRects.push({ x: bx, y: by, w: bw, h: bh, idx: menuSel, start: true });
-
-  ctx.fillStyle = '#667';
-  font(Math.min(CW * 0.03, 13), false);
-  if (TOUCH) {
-    ctx.fillText('滑動移動 · 點按旋轉(左1/3逆轉) · 快速下滑硬降 · 上滑 HOLD', CW / 2, CH - 44);
-    ctx.fillText('點選模式開始', CW / 2, CH - 24);
-  } else {
-    ctx.fillText('←→ 移動  ↓ 軟降  SPACE 硬降  ↑/X 順轉  Z 逆轉  A 180°  C/Shift HOLD', CW / 2, CH - 44);
-    ctx.fillText('↑↓ 選模式  ENTER 開始  P 暫停  M 音樂  S 音效  G Ghost', CW / 2, CH - 24);
+// ===== 對戰：選對手 =====
+function drawFoes(t) {
+  drawBackground(t);
+  ctx.fillStyle = 'rgba(3,5,14,.45)'; ctx.fillRect(0, 0, CW, CH);
+  const port = CW <= CH * .92, short = CH < 480, cols = port ? 2 : 4, rows = FOES.length / cols, L_ = learned();
+  menuCols = cols;
+  const top = safe.t + 12, head = short ? 52 : 78, foot = safe.b + (short ? 66 : port ? 128 : 112);
+  button('menu', '回選單', safe.l + 14, top, 86, 38, { px: 15 });
+  text('對戰', CW / 2, top + 28, 25, '#fff', 'center', 900);
+  if (!short) text('打贏誰，就學走誰的招', CW / 2, top + 54, 14, 'rgba(200,214,245,.9)', 'center', 600);
+  const gap = port ? 9 : 12, gw = Math.min(CW * .94, port ? 480 : 1080), x0 = (CW - gw) / 2, y0 = top + head, cw = (gw - gap * (cols - 1)) / cols, ch = clamp((CH - foot - y0) / rows - gap, 70, 250), next = foeTop();
+  FOES.forEach((f, i) => {
+    const x = x0 + (i % cols) * (cw + gap), y = y0 + Math.floor(i / cols) * (ch + gap), open = i <= next, beat = vsData.beat[f.id], col = f.kind === 'X' ? '#8a7fb0' : colorOf(f.kind), hot = (zone('foe:' + i, x, y, cw, ch) || (!TOUCH && i === foeSel)) && open;
+    panel(x, y, cw, ch, 13, hot ? rgba(shade(col, -130), .88) : 'rgba(11,15,34,.82)', open ? (hot || (i === next && !beat) ? col : rgba(col, .4)) : 'rgba(120,130,160,.18)');
+    const row = ch < 104, fx = row ? x + ch * .55 : x + cw / 2, fy = row ? y + ch * .5 : y + ch * .34, s = Math.min(ch * (row ? .24 : .165), cw * .13);
+    drawFoe(f.kind, fx, fy, s, beat ? (hot ? 'worry' : 'calm') : hot ? 'happy' : 'calm', t + i * 640, open ? 1 : .22);
+    const tx = row ? x + ch * 1.05 : x + cw / 2, al = row ? 'left' : 'center', mw = row ? cw - ch * 1.05 - 8 : cw - 14;
+    text(open ? f.name : '？？？', tx, y + ch * (row ? .42 : .69), clamp(ch * .15, 15, 22), open ? '#fff' : '#6f7a9c', al, 800, mw);
+    text(open ? '招：' + TRICKS[f.trick].name : '先打贏前一個', tx, y + ch * (row ? .7 : .83), clamp(ch * .1, 11, 14), open ? 'rgba(200,214,245,.85)' : '#5f6888', al, 600, mw);
+    if (beat) text('★ ' + fmtTime(beat).replace(/\.\d+$/, ''), row ? x + cw - 10 : tx, y + ch * (row ? .42 : .955), clamp(ch * .09, 11, 13), '#ffe27a', row ? 'right' : 'center', 700);
+    else if (open && !row) text('挑戰', tx, y + ch * .955, clamp(ch * .09, 11, 13), col, 'center', 800);
+  });
+  // 帶哪一招
+  let y = CH - foot + (short ? 2 : 10);
+  if (!L_.length) { text('還沒學到招。先打贏方方，他的「重壓」就是你的。', CW / 2, y + 26, 14, 'rgba(255,233,184,.95)', 'center', 600, CW - 24); return; }
+  const mine = myTrick(), per = port ? 4 : 8, w = Math.min(port ? 92 : 104, (CW - 24 - 6 * (per - 1)) / per);
+  if (!short) { text('帶哪一招上場：' + TRICKS[mine].name + '，' + TRICKS[mine].desc, CW / 2, y + 10, 13.5, '#ffe9b8', 'center', 600, CW - 20); y += 22; }
+  for (let k = 0; k < L_.length; k += per) {
+    const part = L_.slice(k, k + per), xx = CW / 2 - (part.length * (w + 6) - 6) / 2;
+    part.forEach((id, i) => button('learn:' + id, TRICKS[id].name, xx + i * (w + 6), y, w, 34, { on: id === mine, px: 14 }));
+    y += 40;
   }
 }
 
-function isNewRecord() {
-  if (modeKey === 'sprint') return state === 'finished' && best.sprint !== Infinity && elapsed === best.sprint;
-  return score > 0 && score === best[modeKey];
+// ===== 挖寶的收藏冊 =====
+function drawAlbum(t) {
+  drawBackground(t);
+  ctx.fillStyle = 'rgba(3,5,14,.5)'; ctx.fillRect(0, 0, CW, CH);
+  const port = CW <= CH * .92, short = CH < 480, cols = port ? 3 : 6, rows = 12 / cols, top = safe.t + 12, y0 = top + (short ? 50 : 84);
+  button('menu', '回選單', safe.l + 14, top, 86, 38, { px: 15 });
+  text('寶物收藏冊', CW / 2, top + 28, 24, '#fff', 'center', 900);
+  if (!short) text(`找到 ${treasureCount()} 件，共 12 件。挖得越深，越容易遇到後面的。`, CW / 2, top + 56, 14, 'rgba(200,214,245,.9)', 'center', 600, CW - 20);
+  const gap = 10, gw = Math.min(CW * .94, port ? 460 : 1080), x0 = (CW - gw) / 2, cw = (gw - gap * (cols - 1)) / cols, ch = Math.min(230, (CH - safe.b - 16 - y0) / rows - gap);
+  TREASURES.forEach((T, i) => {
+    const x = x0 + (i % cols) * (cw + gap), y = y0 + Math.floor(i / cols) * (ch + gap), have = album[i] || 0, col = LAYERS[T.layer].color, s = Math.min(cw * .5, ch * .48);
+    panel(x, y, cw, ch, 12, have ? rgba(shade(col, -90), .85) : 'rgba(11,14,28,.8)', have ? col : 'rgba(120,130,160,.2)');
+    paintIcon(ctx, i, x + cw / 2 - s / 2, y + ch * .1, s, !have);
+    text(have ? T.name : '？？？', x + cw / 2, y + ch * .75, clamp(ch * .12, 12, 17), have ? '#fff' : '#6f7a9c', 'center', 800, cw - 10);
+    text(have ? `${LAYERS[T.layer].name}　×${have}` : `在${LAYERS[T.layer].name}`, x + cw / 2, y + ch * .9, clamp(ch * .09, 10, 13), have ? 'rgba(220,230,255,.8)' : '#5f6888', 'center', 600, cw - 8);
+  });
 }
 
-function drawEnd(title, color) {
-  ctx.fillStyle = 'rgba(0,0,10,0.78)';
-  ctx.fillRect(0, 0, CW, CH);
-  const s = statLines();
-  ctx.textAlign = 'center';
-  ctx.fillStyle = color;
-  font(Math.min(CW * 0.11, 52), true);
-  ctx.shadowColor = color; ctx.shadowBlur = 18;
-  ctx.fillText(title, CW / 2, CH * 0.32);
-  ctx.shadowBlur = 0;
-
-  let y = CH * 0.42;
-  const line = (label, val, c, big) => {
-    ctx.fillStyle = '#8899bb';
-    font(Math.min(CW * 0.034, 15), true);
-    ctx.textAlign = 'right';
-    ctx.fillText(label, CW / 2 - 12, y);
-    ctx.fillStyle = c || '#fff';
-    font(Math.min(CW * (big ? 0.055 : 0.042), big ? 26 : 19), true);
-    ctx.textAlign = 'left';
-    ctx.fillText(val, CW / 2 + 12, y);
-    y += Math.min(CH * 0.052, 34);
-  };
-  if (modeKey === 'sprint' && state === 'finished') {
-    line('TIME', fmtTime(elapsed), '#66ffaa', true);
-    line('SCORE', String(score));
-  } else {
-    line('SCORE', String(score).padStart(7, '0'), '#fff', true);
-    line('TIME', fmtTime(elapsed));
-  }
-  line('LINES', String(lines));
-  line('PPS', s.pps);
-  if (isNewRecord()) {
-    ctx.fillStyle = '#ffe066';
-    font(Math.min(CW * 0.05, 22), true);
-    ctx.textAlign = 'center';
-    ctx.fillText('★ NEW RECORD ★', CW / 2, y + 8);
-    y += 30;
-  }
-  ctx.fillStyle = '#99a';
-  font(Math.min(CW * 0.034, 14), false);
-  ctx.textAlign = 'center';
-  ctx.fillText(TOUCH ? '點擊重玩' : 'ENTER 重玩', CW / 2, CH * 0.78);
-  ctx.fillStyle = '#667';
-  ctx.fillText(TOUCH ? '點畫面下緣回選單' : 'ESC 回選單', CW / 2, CH * 0.78 + 24);
+// ===== 暫停、結算 =====
+function drawPaused(t) {
+  ctx.fillStyle = 'rgba(3,4,12,.66)'; ctx.fillRect(0, 0, CW, CH);
+  const w = Math.min(CW * .88, 400), bh = clamp(CH * .075, 40, 54), h = Math.min(CH - 12, 92 + bh * 3 + 24 + 62), x = (CW - w) / 2, y = Math.max(6, (CH - h) / 2);
+  panel(x, y, w, h, 18, 'rgba(13,17,38,.95)', 'rgba(150,185,255,.4)');
+  text('暫停', CW / 2, y + Math.min(58, h * .16), 30, '#ffe27a', 'center', 900);
+  let yy = y + h - 62 - (bh + 10) * 3;
+  button('resume', TOUCH ? '繼續' : '繼續（P）', x + 22, yy, w - 44, bh, { main: true }); yy += bh + 10;
+  button('again', TOUCH ? '重來' : '重來（R）', x + 22, yy, w - 44, bh); yy += bh + 10;
+  button(vs ? 'foes' : 'menu', vs ? '換對手' : TOUCH ? '回選單' : '回選單（Esc）', x + 22, yy, w - 44, bh);
+  drawChips(CW / 2, y + h - 50, w - 28, t);
 }
-
-function drawPaused() {
-  ctx.fillStyle = 'rgba(0,0,10,0.7)';
-  ctx.fillRect(0, 0, CW, CH);
-  ctx.fillStyle = '#ffe066';
-  font(Math.min(CW * 0.1, 44), true);
-  ctx.textAlign = 'center';
-  ctx.fillText('PAUSED', CW / 2, CH * 0.45);
-  ctx.fillStyle = '#99a';
-  font(Math.min(CW * 0.035, 14), false);
-  ctx.fillText(TOUCH ? '點擊繼續' : 'P 繼續 · ESC 回選單', CW / 2, CH * 0.45 + 36);
+function drawEnd(t) {
+  const age = performance.now() - overAt; if (age < 700) return;      // 先讓人看清楚發生什麼事
+  const k = clamp((age - 700) / 240, 0, 1), win = state === 'finished';
+  ctx.fillStyle = `rgba(3,4,12,${.64 * k})`; ctx.fillRect(0, 0, CW, CH);
+  if (k < 1) return;
+  const rows = [], big = [];
+  if (modeKey === 'sprint' && win) { big.push(fmtTime(elapsed)); rows.push(['一秒幾塊', (piecesPlaced / Math.max(.5, elapsed)).toFixed(2)], ['最快', fmtTime(best.sprint)]); }
+  else if (modeKey === 'sprint') { big.push(`清了 ${lines} 行`); rows.push(['時間', fmtTime(elapsed)], ['還差', Math.max(0, 40 - lines) + ' 行']); }
+  else if (vs) { big.push(fmtTime(elapsed)); rows.push(['你送出', vs.sent + ' 行'], ['他送出', vs.got + ' 行']); }
+  else if (dig) { big.push(dig.depth + ' 公尺'); rows.push(['挖到', LAYERS[layerAt(dig.depth)].name], ['最深', best.dig + ' 公尺'], ['收藏', treasureCount() + ' / 12']); }
+  else { big.push(fmt(score)); rows.push(['行數', lines], ['等級', level], ['最高', fmt(best[modeKey])]); }
+  const found = dig ? dig.found : [], first = vs && vs.first;
+  const btns = vs ? (win ? (vs.i + 1 < FOES.length ? [['nextfoe', '下一個：' + FOES[vs.i + 1].name]] : []).concat([['again', '再打一次'], ['foes', '換對手']]) : [['again', '再打一次'], ['foes', '換對手']]) : [['again', '再玩一次'], ...(dig ? [['album', '收藏冊']] : []), ['menu', '回選單']];
+  const w = Math.min(CW * .9, 420), tight = CH < 480, u = tight ? .72 : 1, bh = 48 * (tight ? .82 : 1);
+  const h = (70 + 62 + rows.length * 31 + (newRec ? 30 : 0) + (found.length ? 62 : 0) + (first ? 66 : 0) + (vs ? 70 : 0)) * u + bh + (btns.length > 2 ? bh + 9 : 0) + 34, x = (CW - w) / 2;
+  let y = Math.max(6, (CH - h) / 2);
+  panel(x, y, w, Math.min(h, CH - 8), 18, 'rgba(13,17,38,.96)', win ? 'rgba(140,255,190,.5)' : 'rgba(255,150,160,.4)');
+  const cx = CW / 2;
+  y += 46 * u; text(finishLabel || (dig ? '挖到這裡' : '結束了'), cx, y, 27 * u, win ? '#8dffb8' : '#ff9aa6', 'center', 900);
+  if (vs) { y += 52 * u; drawFoe(vs.foe.kind, cx - w * .3, y - 6 * u, 17 * u, vs.mood, t); text('「' + vs.say + '」', cx - w * .14, y, 15 * u + 1, '#ffe9b8', 'left', 600, w * .6); y += 18 * u; }
+  y += 58 * u; text(big[0], cx, y, 46 * u, '#fff', 'center', 900, w - 40);
+  if (newRec) { y += 30 * u; text('★ 新紀錄 ★', cx, y, 18 * u, '#ffe27a', 'center', 800); }
+  y += 8 * u;
+  for (const [n, v] of rows) { y += 31 * u; text(n, cx - 16, y, 16 * u, 'rgba(170,190,235,.9)', 'right', 600); text(String(v), cx + 16, y, 18 * u, '#fff', 'left', 800); }
+  if (found.length) {
+    const s = 34 * u, list = found.slice(-8), gap = 8; y += 22 * u;
+    list.forEach((id, i) => { const ix = cx - (list.length * (s + gap) - gap) / 2 + i * (s + gap); if (dig.fresh.includes(id)) { ctx.fillStyle = 'rgba(255,226,122,.22)'; rrect(ix - 4, y - 4, s + 8, s + 8, 8); ctx.fill(); } paintIcon(ctx, id, ix, y, s); });
+    y += s + 6;
+  }
+  if (first) { y += 20 * u; rrect(x + 20, y, w - 40, 50 * u, 12); ctx.fillStyle = 'rgba(255,215,90,.16)'; ctx.fill(); text('學到新招：' + TRICKS[vs.foe.trick].name, cx, y + 21 * u, 17 * u, '#ffe27a', 'center', 800); text('消 ' + TRICK_NEED + ' 行就能放：' + TRICKS[vs.foe.trick].desc, cx, y + 41 * u, 13 * u, '#fff3cf', 'center', 600, w - 52); y += 50 * u; }
+  y += 18 * u;
+  const W2 = w - 40, main = btns.length > 2 ? [btns[0]] : [], rest = btns.length > 2 ? btns.slice(1) : btns;
+  if (main.length) { button(main[0][0], main[0][1], x + 20, y, W2, bh, { main: true }); y += bh + 9; }
+  rest.forEach(([id, s], i) => button(id, s, x + 20 + i * (W2 + 9) / rest.length, y, (W2 - 9 * (rest.length - 1)) / rest.length, bh, { main: !main.length && i === 0 }));
 }
 
 // ===== 主渲染 =====
 function render(t) {
-  if (state === 'menu') { drawMenu(t); return; }
+  ui = [];
+  if (state === 'menu') return drawMenu(t);
+  if (state === 'vsmenu') return drawFoes(t);
+  if (state === 'album') return drawAlbum(t);
   drawBackground(t);
+  ctx.fillStyle = 'rgba(2,4,11,.22)'; ctx.fillRect(0, 0, CW, CH);
   ctx.save();
-  if (shake > 0) ctx.translate((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake);
+  ctx.translate(spring.x + (shake > 0 ? (Math.random() - .5) * shake : 0), spring.y + (shake > 0 ? (Math.random() - .5) * shake : 0));
+  if (vs && vs.flip > 0) { const cx = L.fx + COLS * L.B / 2, s = Math.max(.04, Math.abs(Math.cos((.6 - vs.flip) / .6 * Math.PI))); ctx.translate(cx, 0); ctx.scale(s, 1); ctx.translate(-cx, 0); }
   drawField(t);
-  drawHoldNext();
-  drawHUD();
-  drawParticles();
-  drawPopups();
   ctx.restore();
-  if (!L.wide) drawButtons();
-  if (L.wide && state === 'playing') {
-    ctx.fillStyle = '#445';
-    font(Math.min(CW * 0.018, 12), false);
-    ctx.textAlign = 'center';
-    ctx.fillText('←→移動 ↓軟降 SPACE硬降 ↑/X順轉 Z逆轉 A180° C HOLD P暫停 R重玩', CW / 2, CH - 8);
-  }
-  if (state === 'paused') drawPaused();
-  if (state === 'gameover') drawEnd('GAME OVER', '#ff5577');
-  if (state === 'finished') drawEnd(finishLabel, '#66ffaa');
+  drawHoldNext(t);
+  drawHUD(t);
+  if (vs) drawFoePanel(t);
+  drawButtons(t);
+  drawParticles();
+  if (vs) drawFxChips();
+  drawPopups();
+  if (ready > 0) drawReady(t);
+  if (vs && vs.cut) drawCut(t);
+  if (L.wide && !TOUCH && state === 'playing') text('← → 移動　↓ 加速　空白 到底　↑ 旋轉　Z 反轉　C 保留　P 暫停' + (vs && vs.trick ? '　F 放招' : ''), CW / 2, CH - 8, clamp(CW * .011, 11, 13), 'rgba(190,205,240,.55)', 'center', 500);
+  if (state === 'paused') drawPaused(t);
+  if (state === 'gameover' || state === 'finished') drawEnd(t);
 }
 
 // ===== 主迴圈 =====
